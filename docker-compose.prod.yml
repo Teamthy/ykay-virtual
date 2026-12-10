@@ -305,7 +305,7 @@ services:
       - "127.0.0.1:9093:9093" # local only (silences / alert status UI)
 
   grafana:
-    image: grafana/grafana:11.1.4
+    image: grafana/grafana:13.3.2
     restart: unless-stopped
     environment:
       GF_SECURITY_ADMIN_USER: ${GRAFANA_ADMIN_USER:-admin}
