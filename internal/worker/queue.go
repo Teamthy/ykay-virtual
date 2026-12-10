@@ -24,14 +24,17 @@ import (
 // Dev/tests: an in-memory queue with identical semantics.
 //
 // Handlers MUST be idempotent: delivery is at-least-once (a crash between
-// handler success and LREM can redeliver the job).
+// handler success and LREM, or a handler that outlives the visibility
+// timeout, redelivers the job).
 
+// Redis keys (under the queue prefix, default "ykvirtual:jobs"):
+//
+//	:ready                 LIST  jobs waiting for a worker
+//	:processing            LIST  jobs a worker has claimed
+//	:processing:claimed_at HASH  raw job → claim time (visibility timeout)
+//	:delayed               ZSET  retries / scheduled jobs, score = run-at unix
+//	:dead                  LIST  dead-letter
 const (
-	keyReady      = "ykvirtual:jobs:ready"
-	keyProcessing = "ykvirtual:jobs:processing"
-	keyDelayed    = "ykvirtual:jobs:delayed" // ZSET score = run-at unix
-	keyDead       = "ykvirtual:jobs:dead"
-
 	DefaultMaxAttempts = 5
 
 	// Metrics backend labels (internal/telemetry).
@@ -77,14 +80,46 @@ func newJob(jobType JobType, payload any) (Job, error) {
 
 // ---------------------------------------------------------------- Redis ----
 
+// DefaultVisibilityTimeout — how long a job may sit in the processing list
+// before it is presumed orphaned (its worker crashed / was killed) and is
+// put back on the ready list. Must comfortably exceed the slowest handler.
+const DefaultVisibilityTimeout = 10 * time.Minute
+
 type RedisQueue struct {
 	client   *redis.Client
 	handlers map[JobType]Handler
 	mu       sync.RWMutex
+
+	// Key names (overridable so tests can run isolated on a shared Redis).
+	keyReady, keyProcessing, keyProcessingAt, keyDelayed, keyDead string
+
+	// VisibilityTimeout — see DefaultVisibilityTimeout.
+	VisibilityTimeout time.Duration
+	// reapEvery — how often the processing list is scanned for orphans.
+	reapEvery time.Duration
+
+	inflight sync.WaitGroup // handlers currently running
+	loops    sync.WaitGroup // Run / promote / reap goroutines
 }
 
 func NewRedisQueue(client *redis.Client) *RedisQueue {
-	return &RedisQueue{client: client, handlers: map[JobType]Handler{}}
+	return NewRedisQueueWithPrefix(client, "ykvirtual:jobs")
+}
+
+// NewRedisQueueWithPrefix builds a queue whose keys live under prefix
+// (production uses "ykvirtual:jobs"; tests use a unique prefix).
+func NewRedisQueueWithPrefix(client *redis.Client, prefix string) *RedisQueue {
+	return &RedisQueue{
+		client:            client,
+		handlers:          map[JobType]Handler{},
+		keyReady:          prefix + ":ready",
+		keyProcessing:     prefix + ":processing",
+		keyProcessingAt:   prefix + ":processing:claimed_at", // HASH raw job → unix seconds
+		keyDelayed:        prefix + ":delayed",
+		keyDead:           prefix + ":dead",
+		VisibilityTimeout: DefaultVisibilityTimeout,
+		reapEvery:         30 * time.Second,
+	}
 }
 
 func (q *RedisQueue) Register(jobType JobType, h Handler) {
@@ -98,7 +133,7 @@ func (q *RedisQueue) Enqueue(ctx context.Context, jobType JobType, payload any) 
 	if err != nil {
 		return "", err
 	}
-	if err := q.client.LPush(ctx, keyReady, marshalJob(job)).Err(); err != nil {
+	if err := q.client.LPush(ctx, q.keyReady, marshalJob(job)).Err(); err != nil {
 		return "", fmt.Errorf("enqueue %s: %w", jobType, err)
 	}
 	telemetry.JobEnqueued(string(jobType), backendRedis)
@@ -112,7 +147,7 @@ func (q *RedisQueue) EnqueueIn(ctx context.Context, delay time.Duration, jobType
 		return "", err
 	}
 	score := float64(time.Now().Add(delay).Unix())
-	if err := q.client.ZAdd(ctx, keyDelayed, redis.Z{Score: score, Member: marshalJob(job)}).Err(); err != nil {
+	if err := q.client.ZAdd(ctx, q.keyDelayed, redis.Z{Score: score, Member: marshalJob(job)}).Err(); err != nil {
 		return "", fmt.Errorf("enqueue delayed %s: %w", jobType, err)
 	}
 	telemetry.JobEnqueued(string(jobType), backendRedis)
@@ -123,38 +158,101 @@ func (q *RedisQueue) EnqueueIn(ctx context.Context, delay time.Duration, jobType
 // refreshDepth mirrors the four queue states into Prometheus gauges so
 // backlog/dead-letter alerts can fire (G3.3). All calls are O(1) Redis ops.
 func (q *RedisQueue) refreshDepth(ctx context.Context) {
-	if ready, err := q.client.LLen(ctx, keyReady).Result(); err == nil {
+	if ready, err := q.client.LLen(ctx, q.keyReady).Result(); err == nil {
 		telemetry.SetQueueDepth(backendRedis, "ready", float64(ready))
 	}
-	if processing, err := q.client.LLen(ctx, keyProcessing).Result(); err == nil {
+	if processing, err := q.client.LLen(ctx, q.keyProcessing).Result(); err == nil {
 		telemetry.SetQueueDepth(backendRedis, "processing", float64(processing))
 	}
-	if delayed, err := q.client.ZCard(ctx, keyDelayed).Result(); err == nil {
+	if delayed, err := q.client.ZCard(ctx, q.keyDelayed).Result(); err == nil {
 		telemetry.SetQueueDepth(backendRedis, "delayed", float64(delayed))
 	}
-	if dead, err := q.client.LLen(ctx, keyDead).Result(); err == nil {
+	if dead, err := q.client.LLen(ctx, q.keyDead).Result(); err == nil {
 		telemetry.SetQueueDepth(backendRedis, "dead", float64(dead))
 	}
 }
 
+// promoteScript — move ONE due member from the delayed ZSET to the ready
+// list, but only if THIS caller is the one that removed it. Two workers both
+// see the member in ZRANGEBYSCORE; without the ZREM==1 check both LPUSHed it
+// and the job ran twice.
+var promoteScript = redis.NewScript(`
+if redis.call('ZREM', KEYS[1], ARGV[1]) == 1 then
+	redis.call('LPUSH', KEYS[2], ARGV[1])
+	return 1
+end
+return 0`)
+
+// requeueScript — move an orphaned job from processing back to ready, only
+// if this caller removed it from processing (so two reapers never duplicate).
+var requeueScript = redis.NewScript(`
+if redis.call('LREM', KEYS[1], 1, ARGV[1]) == 1 then
+	redis.call('LPUSH', KEYS[2], ARGV[1])
+	redis.call('HDEL', KEYS[3], ARGV[1])
+	return 1
+end
+redis.call('HDEL', KEYS[3], ARGV[1])
+return 0`)
+
 // Run consumes jobs until ctx is cancelled. Call in a goroutine per worker.
+//
+// Shutdown contract (M2): cancelling ctx only stops the loop from TAKING new
+// jobs. A handler that is already running keeps a context that is NOT
+// cancelled by the shutdown signal, so it can finish and acknowledge; call
+// Wait(timeout) after cancelling to give it time. Anything still unfinished
+// when the process exits stays in the processing list and is re-queued by
+// the next worker's reaper after VisibilityTimeout.
 func (q *RedisQueue) Run(ctx context.Context) {
+	q.loops.Add(3)
 	// promote due delayed jobs every second
-	go q.promoteLoop(ctx)
+	go func() { defer q.loops.Done(); q.promoteLoop(ctx) }()
+	// re-queue jobs orphaned in the processing list (at boot + periodically)
+	go func() { defer q.loops.Done(); q.reapLoop(ctx) }()
+	defer q.loops.Done()
+
+	// Handlers and acknowledgements outlive the stop signal.
+	workCtx := context.WithoutCancel(ctx)
 	for {
 		if ctx.Err() != nil {
 			return
 		}
-		raw, err := q.client.BRPopLPush(ctx, keyReady, keyProcessing, 2*time.Second).Result()
+		raw, err := q.client.BRPopLPush(ctx, q.keyReady, q.keyProcessing, 2*time.Second).Result()
 		if err != nil {
 			if errors.Is(err, redis.Nil) || ctx.Err() != nil {
 				continue
 			}
 			slog.Error("worker: BRPOPLPUSH error", "error", err)
-			time.Sleep(time.Second)
+			select {
+			case <-ctx.Done():
+			case <-time.After(time.Second):
+			}
 			continue
 		}
-		q.process(ctx, raw)
+		// Stamp the claim time so the reaper can tell a slow job from an
+		// orphan. (If we crash right here the reaper stamps it itself on
+		// first sight and re-queues it one VisibilityTimeout later.)
+		q.client.HSet(workCtx, q.keyProcessingAt, raw, time.Now().Unix())
+		q.inflight.Add(1)
+		q.process(workCtx, raw)
+		q.inflight.Done()
+	}
+}
+
+// Wait blocks until the consumer loop has stopped and every in-flight handler
+// has finished, or until timeout. Call after cancelling Run's context.
+// Returns false on timeout (the unfinished job is recovered by the reaper).
+func (q *RedisQueue) Wait(timeout time.Duration) bool {
+	done := make(chan struct{})
+	go func() {
+		q.loops.Wait()
+		q.inflight.Wait()
+		close(done)
+	}()
+	select {
+	case <-done:
+		return true
+	case <-time.After(timeout):
+		return false
 	}
 }
 
@@ -166,33 +264,136 @@ func (q *RedisQueue) promoteLoop(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-t.C:
-			now := fmt.Sprintf("%d", time.Now().Unix())
-			members, err := q.client.ZRangeByScore(ctx, keyDelayed, &redis.ZRangeBy{Min: "-inf", Max: now}).Result()
-			if err != nil || len(members) == 0 {
-				continue
-			}
-			for _, m := range members {
-				pipe := q.client.TxPipeline()
-				pipe.ZRem(ctx, keyDelayed, m)
-				pipe.LPush(ctx, keyReady, m)
-				_, _ = pipe.Exec(ctx)
-			}
-			q.refreshDepth(ctx)
+			q.promoteDue(ctx)
 		}
 	}
 }
 
-func (q *RedisQueue) process(ctx context.Context, raw string) {
-	defer func() {
-		q.client.LRem(ctx, keyProcessing, 1, raw)
+// promoteDue moves every due delayed job to the ready list (each exactly
+// once across all workers). Returns how many THIS worker promoted.
+func (q *RedisQueue) promoteDue(ctx context.Context) int {
+	now := fmt.Sprintf("%d", time.Now().Unix())
+	members, err := q.client.ZRangeByScore(ctx, q.keyDelayed, &redis.ZRangeBy{Min: "-inf", Max: now}).Result()
+	if err != nil || len(members) == 0 {
+		return 0
+	}
+	promoted := 0
+	for _, m := range members {
+		n, err := promoteScript.Run(ctx, q.client, []string{q.keyDelayed, q.keyReady}, m).Int()
+		if err != nil {
+			if ctx.Err() == nil {
+				slog.Error("worker: promote delayed job failed (will retry next tick)", "error", err)
+			}
+			continue
+		}
+		promoted += n // 0 ⇒ another worker promoted it first
+	}
+	q.refreshDepth(ctx)
+	return promoted
+}
+
+func (q *RedisQueue) reapLoop(ctx context.Context) {
+	q.RequeueStale(ctx) // boot: recover what a previous process left behind
+	every := q.reapEvery
+	if every <= 0 {
+		every = 30 * time.Second
+	}
+	t := time.NewTicker(every)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+			q.RequeueStale(ctx)
+		}
+	}
+}
+
+// RequeueStale — M2: nothing ever re-queued the processing list, so a job
+// whose worker crashed, was OOM-killed or was redeployed mid-handler was
+// lost forever (stuck in processing). Every entry claimed more than
+// VisibilityTimeout ago is moved back to ready. Entries with no claim stamp
+// (claimed by an older binary, or a crash between pop and stamp) are stamped
+// now and recovered one timeout later. Returns the number re-queued.
+func (q *RedisQueue) RequeueStale(ctx context.Context) int {
+	raws, err := q.client.LRange(ctx, q.keyProcessing, 0, -1).Result()
+	if err != nil || len(raws) == 0 {
+		return 0
+	}
+	timeout := q.VisibilityTimeout
+	if timeout <= 0 {
+		timeout = DefaultVisibilityTimeout
+	}
+	now := time.Now().Unix()
+	requeued := 0
+	for _, raw := range raws {
+		claimedAt, err := q.client.HGet(ctx, q.keyProcessingAt, raw).Int64()
+		if errors.Is(err, redis.Nil) {
+			q.client.HSetNX(ctx, q.keyProcessingAt, raw, now)
+			continue
+		}
+		if err != nil || now-claimedAt < int64(timeout/time.Second) {
+			continue
+		}
+		n, err := requeueScript.Run(ctx, q.client,
+			[]string{q.keyProcessing, q.keyReady, q.keyProcessingAt}, raw).Int()
+		if err != nil {
+			if ctx.Err() == nil {
+				slog.Error("worker: requeue stale job failed", "error", err)
+			}
+			continue
+		}
+		if n == 1 {
+			requeued++
+			slog.Warn("worker: re-queued job orphaned in processing", "claimed_at", claimedAt)
+		}
+	}
+	if requeued > 0 {
+		telemetry.JobRetried("orphaned", backendRedis)
 		q.refreshDepth(ctx)
-	}()
+	}
+	return requeued
+}
+
+// ack removes a finished job from the processing list.
+func (q *RedisQueue) ack(ctx context.Context, raw string) {
+	pipe := q.client.TxPipeline()
+	pipe.LRem(ctx, q.keyProcessing, 1, raw)
+	pipe.HDel(ctx, q.keyProcessingAt, raw)
+	if _, err := pipe.Exec(ctx); err != nil {
+		// Still in processing ⇒ redelivered after the visibility timeout
+		// (handlers are idempotent; delivery is at-least-once).
+		slog.Error("worker: ack failed — job will be redelivered", "error", err)
+	}
+}
+
+// moveOut hands a job to its next home (the dead-letter list or the delayed
+// retry set) and removes it from processing in ONE MULTI/EXEC. M2: these
+// writes used to be fire-and-forget followed by an unconditional LREM, so a
+// Redis hiccup on the ZADD/LPUSH silently deleted the job. Now the job only
+// leaves processing if its next home was written; on failure it stays in
+// processing and the reaper redelivers it.
+func (q *RedisQueue) moveOut(ctx context.Context, raw string, write func(pipe redis.Pipeliner)) bool {
+	pipe := q.client.TxPipeline()
+	write(pipe)
+	pipe.LRem(ctx, q.keyProcessing, 1, raw)
+	pipe.HDel(ctx, q.keyProcessingAt, raw)
+	if _, err := pipe.Exec(ctx); err != nil {
+		slog.Error("worker: could not persist job outcome — left in processing for redelivery", "error", err)
+		return false
+	}
+	return true
+}
+
+func (q *RedisQueue) process(ctx context.Context, raw string) {
+	defer q.refreshDepth(ctx)
 
 	var job Job
 	if err := json.Unmarshal([]byte(raw), &job); err != nil {
 		slog.Warn("worker: malformed job dropped", "error", err)
 		telemetry.JobDropped("malformed", backendRedis)
-		q.client.LPush(ctx, keyDead, raw)
+		q.moveOut(ctx, raw, func(p redis.Pipeliner) { p.LPush(ctx, q.keyDead, raw) })
 		return
 	}
 
@@ -202,7 +403,7 @@ func (q *RedisQueue) process(ctx context.Context, raw string) {
 	if !ok {
 		slog.Warn("worker: no handler for job — dead-lettered", "type", string(job.Type))
 		telemetry.JobDropped(string(job.Type), backendRedis)
-		q.client.LPush(ctx, keyDead, raw)
+		q.moveOut(ctx, raw, func(p redis.Pipeliner) { p.LPush(ctx, q.keyDead, raw) })
 		return
 	}
 
@@ -211,27 +412,31 @@ func (q *RedisQueue) process(ctx context.Context, raw string) {
 		if job.MaxAttempts == 0 {
 			job.MaxAttempts = DefaultMaxAttempts
 		}
+		job.LastError = err.Error()
 		if job.Attempts >= job.MaxAttempts {
-			job.LastError = err.Error()
-			q.client.LPush(ctx, keyDead, marshalJob(job))
-			telemetry.JobDeadLettered(string(job.Type), backendRedis)
-			slog.Error("worker: job dead-lettered", "job_id", job.ID, "type", string(job.Type), "attempts", job.Attempts, "error", err)
+			dead := marshalJob(job)
+			if q.moveOut(ctx, raw, func(p redis.Pipeliner) { p.LPush(ctx, q.keyDead, dead) }) {
+				telemetry.JobDeadLettered(string(job.Type), backendRedis)
+				slog.Error("worker: job dead-lettered", "job_id", job.ID, "type", string(job.Type), "attempts", job.Attempts, "error", err)
+			}
 			return
 		}
-		job.LastError = err.Error()
 		delay := backoff(job.Attempts)
 		score := float64(time.Now().Add(delay).Unix())
-		q.client.ZAdd(ctx, keyDelayed, redis.Z{Score: score, Member: marshalJob(job)})
-		telemetry.JobRetried(string(job.Type), backendRedis)
-		slog.Warn("worker: job retry", "job_id", job.ID, "type", string(job.Type), "attempt", job.Attempts, "retry_in", delay.String(), "error", err)
+		retry := marshalJob(job)
+		if q.moveOut(ctx, raw, func(p redis.Pipeliner) { p.ZAdd(ctx, q.keyDelayed, redis.Z{Score: score, Member: retry}) }) {
+			telemetry.JobRetried(string(job.Type), backendRedis)
+			slog.Warn("worker: job retry", "job_id", job.ID, "type", string(job.Type), "attempt", job.Attempts, "retry_in", delay.String(), "error", err)
+		}
 		return
 	}
+	q.ack(ctx, raw)
 	telemetry.JobCompleted(string(job.Type), backendRedis)
 }
 
 // DeadLetters returns up to n dead jobs (operator inspection).
 func (q *RedisQueue) DeadLetters(ctx context.Context, n int64) ([]Job, error) {
-	raws, err := q.client.LRange(ctx, keyDead, 0, n-1).Result()
+	raws, err := q.client.LRange(ctx, q.keyDead, 0, n-1).Result()
 	if err != nil {
 		return nil, err
 	}

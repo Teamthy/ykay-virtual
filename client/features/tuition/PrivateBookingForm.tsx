@@ -2,7 +2,7 @@
 
 import { useRouter } from "next/navigation";
 import { useQuery } from "@tanstack/react-query";
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { toast } from "sonner";
 import { INPUT_CLS } from "@/components/ui/password-input";
 import { createPrivateBooking, initiatePayment } from "@/features/bookings/api/create";
@@ -64,6 +64,10 @@ export function PrivateBookingForm({
     );
   }
 
+  // One idempotency key per distinct request: pressing pay again after a
+  // failed payment start must reuse the order, not create a second one.
+  const idemRef = useRef<{ fingerprint: string; key: string } | null>(null);
+
   const submit = async () => {
     const subjectId = (catalogue.data?.data ?? []).find(
       (s) => s.name.toLowerCase() === subject.toLowerCase() || s.slug === subject.toLowerCase()
@@ -78,7 +82,14 @@ export function PrivateBookingForm({
     }
     setBusy(true);
     try {
-      const idem = typeof crypto !== "undefined" && crypto.randomUUID ? crypto.randomUUID() : `pk-${Date.now()}`;
+      const fingerprint = [studentId, tutorProfileId, subjectId, sessions, duration, goals].join("|");
+      if (idemRef.current?.fingerprint !== fingerprint) {
+        idemRef.current = {
+          fingerprint,
+          key: typeof crypto !== "undefined" && crypto.randomUUID ? crypto.randomUUID() : `pk-${Date.now()}`,
+        };
+      }
+      const idem = idemRef.current.key;
       const booking = await createPrivateBooking({
         student_id: studentId,
         tutor_profile_id: tutorProfileId,
