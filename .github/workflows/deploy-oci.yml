@@ -47,7 +47,7 @@ jobs:
           ref: ${{ github.event.workflow_run.head_sha || inputs.ref || github.sha }}
 
       - name: Set up QEMU (arm64 for OCI Ampere)
-        uses: docker/setup-qemu-action@v3
+        uses: docker/setup-qemu-action@v4
 
       - name: Set up Buildx
         uses: docker/setup-buildx-action@v3
