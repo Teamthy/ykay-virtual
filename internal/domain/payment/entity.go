@@ -1,8 +1,10 @@
 package payment
 
 import (
-	"github.com/google/uuid"
+	"fmt"
 	"time"
+
+	"github.com/google/uuid"
 )
 
 type OrderStatus string
@@ -160,7 +162,12 @@ type Payout struct {
 	// TransferCode — Paystack transfer_code once initiated (000056).
 	TransferCode *string `json:"transfer_code,omitempty"`
 	// OTPRequired — Paystack asked for an OTP to finalize the transfer.
-	OTPRequired bool      `json:"otp_required"`
+	OTPRequired bool `json:"otp_required"`
+	// FailureReason — why the last transfer attempt failed/reversed (000083).
+	FailureReason *string `json:"failure_reason,omitempty"`
+	// TransferAttempts — number of bank-transfer attempts started (000083).
+	// Each retry after a FAILED attempt needs a fresh provider reference.
+	TransferAttempts int `json:"transfer_attempts"`
 	CreatedAt   time.Time `json:"created_at"`
 	UpdatedAt   time.Time `json:"updated_at"`
 }
@@ -168,4 +175,35 @@ type Payout struct {
 type PaymentProviderInterface interface {
 	VerifyWebhookSignature(payload []byte, signature string) bool
 	CreatePaymentLink(amount float64, currency, reference, email string) (string, error)
+}
+
+// TransferReference — the idempotency reference sent to the transfer
+// provider for the given attempt. Attempt 1 uses the bare payout id (the
+// historical format, so in-flight transfers keep matching their webhooks);
+// a retry after a FAILED attempt appends "-rN" because providers reject a
+// reference they have already seen.
+func (p *Payout) TransferReference(attempt int) string {
+	if attempt <= 1 {
+		return p.ID.String()
+	}
+	return fmt.Sprintf("%s-r%d", p.ID, attempt)
+}
+
+// ParseTransferReference splits a provider transfer reference back into the
+// payout id and attempt number. ok=false when it is not one of ours.
+func ParseTransferReference(ref string) (id uuid.UUID, attempt int, ok bool) {
+	attempt = 1
+	base := ref
+	if len(ref) > 36 {
+		var n int
+		if _, err := fmt.Sscanf(ref[36:], "-r%d", &n); err != nil || n < 2 {
+			return uuid.Nil, 0, false
+		}
+		base, attempt = ref[:36], n
+	}
+	id, err := uuid.Parse(base)
+	if err != nil {
+		return uuid.Nil, 0, false
+	}
+	return id, attempt, true
 }

@@ -24,6 +24,8 @@ type LearningMemory struct {
 	reports           []learning.ProgressReport
 	submissions       map[uuid.UUID][]learning.GradedSubmission // assignmentID → rows
 	cohortsForStudent func(ctx context.Context, studentProfileID uuid.UUID) ([]uuid.UUID, error)
+	graders           map[uuid.UUID][]uuid.UUID // assignmentID → tutor user IDs
+	teaches           map[string]bool           // tutorProfile|studentProfile
 }
 
 func NewLearningMemory() *LearningMemory {
@@ -254,6 +256,71 @@ func (m *LearningMemory) Grade(_ context.Context, submissionID uuid.UUID, score 
 		}
 	}
 	return domain.ErrNotFound
+}
+
+func (m *LearningMemory) SubmissionAssignment(_ context.Context, submissionID uuid.UUID) (uuid.UUID, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	for assignmentID, rows := range m.submissions {
+		for i := range rows {
+			if rows[i].ID == submissionID {
+				return assignmentID, nil
+			}
+		}
+	}
+	return uuid.Nil, domain.ErrNotFound
+}
+
+func (m *LearningMemory) AssignmentGraders(_ context.Context, assignmentID uuid.UUID) ([]uuid.UUID, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	g, ok := m.graders[assignmentID]
+	if !ok {
+		if _, has := m.submissions[assignmentID]; !has {
+			return nil, domain.ErrNotFound
+		}
+	}
+	return append([]uuid.UUID{}, g...), nil
+}
+
+// SeedAssignmentGrader — test helper: marks userID as a tutor responsible
+// for the assignment.
+func (m *LearningMemory) SeedAssignmentGrader(assignmentID, userID uuid.UUID) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.graders == nil {
+		m.graders = map[uuid.UUID][]uuid.UUID{}
+	}
+	m.graders[assignmentID] = append(m.graders[assignmentID], userID)
+}
+
+// TutorTeachesStudent — the memory store only knows assessment attempts and
+// explicitly seeded links (cohort/package links live in other stores).
+func (m *LearningMemory) TutorTeachesStudent(_ context.Context, tutorProfileID, studentProfileID uuid.UUID) (bool, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	if m.teaches[tutorProfileID.String()+"|"+studentProfileID.String()] {
+		return true, nil
+	}
+	for _, at := range m.attempts {
+		if at.StudentProfileID != studentProfileID {
+			continue
+		}
+		if a, ok := m.assessments[at.AssessmentID]; ok && a.TutorProfileID == tutorProfileID {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+// SeedTeachingLink — test/demo helper: records that a tutor teaches a student.
+func (m *LearningMemory) SeedTeachingLink(tutorProfileID, studentProfileID uuid.UUID) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.teaches == nil {
+		m.teaches = map[string]bool{}
+	}
+	m.teaches[tutorProfileID.String()+"|"+studentProfileID.String()] = true
 }
 
 // SeedSubmission — test helper.

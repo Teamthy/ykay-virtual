@@ -1,6 +1,7 @@
 "use client";
 
 import Image from "next/image";
+import { utmeLabel } from "@/lib/exam-year";
 import Link from "next/link";
 import { ArrowUpRight } from "lucide-react";
 
@@ -37,11 +38,14 @@ const PROGRAMMES: Programme[] = [
   },
   {
     category: "Exam preparation",
-    title: "UTME 2026",
+    // Getter: read at render so the cycle year follows the calendar.
+    get title() {
+      return utmeLabel();
+    },
     description: "Live classes, recordings and CBT-style mocks.",
     image: "/hero/utme.jpg",
     alt: "Student writing during UTME exam preparation",
-    href: "/utme-2026",
+    href: "/utme",
     drop: true,
   },
   {

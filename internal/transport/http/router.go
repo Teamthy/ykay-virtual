@@ -7,6 +7,7 @@ import (
 	"os"
 	"strings"
 	"time"
+	"ykay-virtual/internal/config"
 
 	"ykay-virtual/internal/middleware"
 	"ykay-virtual/internal/telemetry"
@@ -575,6 +576,10 @@ func (rt *Router) Handler() http.Handler {
 	h = middleware.Logger(h)
 	h = middleware.Recover(h)
 	h = middleware.RequestID(h)
+	// CSRF: refuse state-changing browser requests from origins that are
+	// neither allow-listed nor this host (SameSite=Lax alone does not stop
+	// same-site subdomains). Runs inside CORS so preflights still answer.
+	h = middleware.OriginGuard(rt.allowedOrigins)(h)
 	h = middleware.CORS(rt.allowedOrigins)(h)
 	h = middleware.SecurityHeaders(rt.blockFrames)(h)
 	if rt.sessionAuth != nil {
@@ -676,7 +681,7 @@ func metricsToken() string {
 	if t := os.Getenv("METRICS_TOKEN"); strings.TrimSpace(t) != "" {
 		return t
 	}
-	if os.Getenv("ENVIRONMENT") == "production" {
+	if config.EnvIsProduction() {
 		return "" // unreachable: config.Validate already failed on boot
 	}
 	return "yk-virtual-dev-metrics"

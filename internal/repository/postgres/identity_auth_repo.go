@@ -349,6 +349,34 @@ func (r *SessionRepo) DeleteExpired(ctx context.Context) (int64, error) {
 	return n, nil
 }
 
+// DeleteExpiredBefore — M13 retention: removes sessions that expired, or were
+// revoked, before cutoff. Unlike DeleteExpired (which nothing ever called) it
+// keeps recently-dead sessions for a grace window so "why was I logged out"
+// investigations still have the row. Called daily by the worker.
+func (r *SessionRepo) DeleteExpiredBefore(ctx context.Context, cutoff time.Time) (int64, error) {
+	res, err := r.db.ExecContext(ctx, `
+		DELETE FROM sessions
+		WHERE expires_at < $1 OR (revoked_at IS NOT NULL AND revoked_at < $1)`, cutoff)
+	if err != nil {
+		return 0, fmt.Errorf("delete expired sessions: %w", err)
+	}
+	n, _ := res.RowsAffected()
+	return n, nil
+}
+
+// PurgeAuthTokensBefore — M13 retention: removes one-time auth tokens
+// (email verification, password reset, magic link…) that expired before
+// cutoff, consumed or not. Nothing purged them before, so the table grew
+// forever with dead credentials' hashes.
+func (r *SessionRepo) PurgeAuthTokensBefore(ctx context.Context, cutoff time.Time) (int64, error) {
+	res, err := r.db.ExecContext(ctx, `DELETE FROM auth_tokens WHERE expires_at < $1`, cutoff)
+	if err != nil {
+		return 0, fmt.Errorf("purge auth tokens: %w", err)
+	}
+	n, _ := res.RowsAffected()
+	return n, nil
+}
+
 var _ identity.SessionRepository = (*SessionRepo)(nil)
 
 // --- Roles ---

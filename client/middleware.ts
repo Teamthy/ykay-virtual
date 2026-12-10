@@ -34,6 +34,9 @@ const PROTECTED_PREFIXES = [
   // SSR from rendering an empty authenticated shell.
   "/saved",
   "/chat",
+  // Receipts are per-account and are where the payment gateway sends the
+  // payer back to; a signed-out return must go through /login and come back.
+  "/receipts",
 ];
 
 export function middleware(req: NextRequest) {
@@ -47,9 +50,13 @@ export function middleware(req: NextRequest) {
     )
   ) {
     if (!hasSession) {
+      // Return target = path + query (the gateway appends ?reference=... to
+      // the receipt URL; deep links carry tabs/filters). The /login URL itself
+      // carries ONLY `next` - the original query must not leak onto it.
       const url = req.nextUrl.clone();
       url.pathname = "/login";
-      url.searchParams.set("next", pathname);
+      url.search = "";
+      url.searchParams.set("next", pathname + req.nextUrl.search);
       return NextResponse.redirect(url);
     }
   }
@@ -77,5 +84,6 @@ export const config = {
     "/checkout/:path*",
     "/saved/:path*",
     "/chat/:path*",
+    "/receipts/:path*",
   ],
 };

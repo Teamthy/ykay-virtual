@@ -69,7 +69,7 @@ export function HomeHero() {
           </div>
           {TRUST.map((t) => (
             <span key={t.label} className="inline-flex items-center gap-1.5 text-[12px] font-bold text-[#0F2A1A]">
-              <t.icon size={13} aria-hidden="true" className="text-[#0F2A1A]/60" />
+              <t.icon size={13} aria-hidden="true" className="text-[#0F2A1A]/70" />
               {t.label}
             </span>
           ))}

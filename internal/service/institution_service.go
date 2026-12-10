@@ -250,6 +250,9 @@ func (s *InstitutionService) SetMemberRole(ctx context.Context, actorUserID, ins
 			return fmt.Errorf("%w: only the institution owner can assign the owner role", domain.ErrForbidden)
 		}
 	}
+	if err := s.protectOwner(ctx, actorUserID, institutionID, targetUserID); err != nil {
+		return err
+	}
 	// An OWNER cannot demote themselves.
 	if targetUserID == actorUserID {
 		cur, err := s.institutions.GetMembership(ctx, institutionID, targetUserID)
@@ -268,6 +271,9 @@ func (s *InstitutionService) SetMemberRole(ctx context.Context, actorUserID, ins
 // RemoveMember — OWNER/ADMIN removes a member. An OWNER cannot remove themself.
 func (s *InstitutionService) RemoveMember(ctx context.Context, actorUserID, institutionID, targetUserID uuid.UUID) error {
 	if err := s.requireManager(ctx, actorUserID, institutionID); err != nil {
+		return err
+	}
+	if err := s.protectOwner(ctx, actorUserID, institutionID, targetUserID); err != nil {
 		return err
 	}
 	if targetUserID == actorUserID {
@@ -307,10 +313,65 @@ func (s *InstitutionService) ListStudents(ctx context.Context, actorUserID, inst
 	return views, nil
 }
 
+// protectOwner — an ADMIN may manage staff but never the OWNER: only an owner
+// can change or remove another owner's membership. Without this an ADMIN
+// could demote the owner and take the institution over.
+func (s *InstitutionService) protectOwner(ctx context.Context, actorUserID, institutionID, targetUserID uuid.UUID) error {
+	if targetUserID == actorUserID {
+		return nil
+	}
+	target, err := s.institutions.GetMembership(ctx, institutionID, targetUserID)
+	if err != nil || !target.IsOwner() {
+		return nil
+	}
+	actor, err := s.institutions.GetMembership(ctx, institutionID, actorUserID)
+	if err != nil || !actor.IsOwner() {
+		return fmt.Errorf("%w: only an owner can change another owner's membership", domain.ErrForbidden)
+	}
+	return nil
+}
+
+// studentBelongsToMember — a learner can be linked only when the learner's
+// own account, or one of their guardians, is already a member of the
+// institution. Linking exposes the learner's name and level on the roster,
+// so an arbitrary profile id must not be accepted.
+func (s *InstitutionService) studentBelongsToMember(ctx context.Context, institutionID, studentProfileID uuid.UUID) bool {
+	if s.students == nil {
+		return false
+	}
+	p, err := s.students.FindByID(ctx, studentProfileID)
+	if err != nil || p == nil {
+		return false
+	}
+	members, err := s.institutions.ListMemberships(ctx, institutionID)
+	if err != nil {
+		return false
+	}
+	for _, m := range members {
+		if p.UserID != nil && *p.UserID == m.UserID {
+			return true
+		}
+		kids, err := s.students.ListByParentUserID(ctx, m.UserID)
+		if err != nil {
+			continue
+		}
+		for i := range kids {
+			if kids[i].ID == studentProfileID {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // AddStudent — OWNER/ADMIN links a learner to the institution.
 func (s *InstitutionService) AddStudent(ctx context.Context, actorUserID, institutionID, studentProfileID uuid.UUID, enrollmentRef string) (*InstitutionStudentView, error) {
 	if err := s.requireManager(ctx, actorUserID, institutionID); err != nil {
 		return nil, err
+	}
+	if !s.studentBelongsToMember(ctx, institutionID, studentProfileID) {
+		// Same answer whether the profile exists or not — no lookup oracle.
+		return nil, fmt.Errorf("%w: this learner (or their parent) must join the institution before they can be added to the roster", domain.ErrInvalidInput)
 	}
 	var ref *string
 	if v := strings.TrimSpace(enrollmentRef); v != "" {

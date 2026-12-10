@@ -13,12 +13,18 @@ import {
 
 const API_BASE = apiV1Base();
 
+// This route answers a POST. NextResponse.redirect defaults to 307, which
+// makes the browser RE-POST the same body (the College session token) to the
+// redirect target. 303 See Other turns the follow-up into a plain GET.
+const SEE_OTHER = 303;
+
 function fail(origin: string, reason: string) {
   return NextResponse.redirect(
     new URL(
       `/login?reason=${encodeURIComponent(reason)}`,
       origin,
     ),
+    SEE_OTHER,
   );
 }
 
@@ -70,8 +76,9 @@ export async function POST(request: Request) {
     }
     const response = NextResponse.redirect(
       completePath(url.origin, destForUser(body.data?.user)),
+      SEE_OTHER,
     );
-    applySessionCookie(response, session, request.url);
+    applySessionCookie(response, session, request.url, request.headers.get("x-forwarded-proto"));
     return response;
   } catch {
     return fail(url.origin, "Network error while completing College sign-in");

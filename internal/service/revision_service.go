@@ -111,6 +111,24 @@ func (s *RevisionService) Rebalance(ctx context.Context, planID uuid.UUID) (chan
 	return changed, nil
 }
 
+// PlanOwner returns the student profile a plan belongs to.
+func (s *RevisionService) PlanOwner(ctx context.Context, planID uuid.UUID) (uuid.UUID, error) {
+	p, err := s.repo.GetPlan(ctx, planID)
+	if err != nil {
+		return uuid.Nil, err
+	}
+	return p.StudentProfileID, nil
+}
+
+// TaskOwner returns the student profile that owns a task's plan.
+func (s *RevisionService) TaskOwner(ctx context.Context, taskID uuid.UUID) (uuid.UUID, error) {
+	planID, err := s.repo.TaskPlanID(ctx, taskID)
+	if err != nil {
+		return uuid.Nil, err
+	}
+	return s.PlanOwner(ctx, planID)
+}
+
 func (s *RevisionService) CompleteTask(ctx context.Context, taskID uuid.UUID) error {
 	return s.repo.CompleteTask(ctx, taskID)
 }

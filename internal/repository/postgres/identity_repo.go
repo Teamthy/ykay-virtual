@@ -19,38 +19,52 @@ import (
 
 type AuditLogRepo struct{ db TxQuerier }
 
+// auditArchiveColumns — the explicit column list moved by ArchiveOlderThan.
+// Never `SELECT *`: the two tables are altered by separate migrations, and a
+// positional copy silently breaks (or writes values into the wrong columns)
+// the moment their column order/sets drift apart.
+const auditArchiveColumns = `id, actor_user_id, action, target_type, target_id,
+	before_json, after_json, ip_address, request_id, trace_id, created_at`
+
 // ArchiveOlderThan — G7.3: moves expired audit rows to audit_logs_archive
-// in bounded batches. Idempotent: the archive insert is ON CONFLICT-safe,
-// so a crashed/interrupted run resumes cleanly on the next pass.
+// in bounded batches.
+//
+// M12: each batch is ONE statement — the rows that are deleted are exactly
+// the rows that are inserted (DELETE … RETURNING feeds the INSERT). The old
+// code ran INSERT … SELECT … LIMIT n and then a separate DELETE … LIMIT n,
+// each with its own ORDER BY created_at: rows sharing a created_at (bulk
+// writes do) could sort differently between the two statements, so the
+// DELETE removed rows the INSERT had never copied — audit history was
+// destroyed. The id tiebreak makes the batch order total; SKIP LOCKED lets
+// two workers archive concurrently without blocking or double-moving.
+// Atomic per batch: a failure moves nothing from that batch.
 func (r *AuditLogRepo) ArchiveOlderThan(ctx context.Context, cutoff time.Time, batchSize int) (int64, error) {
 	if batchSize < 1 || batchSize > 10000 {
 		batchSize = 1000
 	}
 	var moved int64
 	for {
-		res, err := r.db.ExecContext(ctx, `
-			INSERT INTO audit_logs_archive
-			SELECT * FROM audit_logs
-			WHERE created_at < $1
-			ORDER BY created_at ASC
-			LIMIT $2
-			ON CONFLICT (id) DO NOTHING`, cutoff, batchSize)
+		var n int64
+		err := r.db.QueryRowContext(ctx, `
+			WITH moved AS (
+				DELETE FROM audit_logs
+				WHERE id IN (
+					SELECT id FROM audit_logs
+					WHERE created_at < $1
+					ORDER BY created_at, id
+					LIMIT $2
+					FOR UPDATE SKIP LOCKED
+				)
+				RETURNING `+auditArchiveColumns+`
+			), ins AS (
+				INSERT INTO audit_logs_archive (`+auditArchiveColumns+`)
+				SELECT `+auditArchiveColumns+` FROM moved
+				ON CONFLICT (id) DO NOTHING
+				RETURNING 1
+			)
+			SELECT (SELECT COUNT(*) FROM moved)`, cutoff, batchSize).Scan(&n)
 		if err != nil {
-			return moved, fmt.Errorf("archive audit logs (insert): %w", err)
-		}
-		n, _ := res.RowsAffected()
-		if n == 0 {
-			break
-		}
-		if _, err := r.db.ExecContext(ctx, `
-			DELETE FROM audit_logs
-			WHERE id IN (
-				SELECT id FROM audit_logs
-				WHERE created_at < $1
-				ORDER BY created_at ASC
-				LIMIT $2
-			)`, cutoff, batchSize); err != nil {
-			return moved, fmt.Errorf("archive audit logs (delete): %w", err)
+			return moved, fmt.Errorf("archive audit logs: %w", err)
 		}
 		moved += n
 		if n < int64(batchSize) {

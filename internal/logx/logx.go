@@ -18,9 +18,10 @@ import (
 func Setup(environment string) *slog.Logger {
 	level := parseLevel(os.Getenv("LOG_LEVEL"))
 	var handler slog.Handler
-	if environment == "production" {
+	switch strings.ToLower(strings.TrimSpace(environment)) {
+	case "production", "prod":
 		handler = slog.NewJSONHandler(os.Stdout, &slog.HandlerOptions{Level: level})
-	} else {
+	default:
 		handler = slog.NewTextHandler(os.Stdout, &slog.HandlerOptions{Level: level})
 	}
 	logger := slog.New(handler)

@@ -3,6 +3,7 @@ package postgres
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 
 	"ykay-virtual/internal/domain"
@@ -149,7 +150,7 @@ func (r *CouponRepo) IncrementUsage(ctx context.Context, id uuid.UUID, by int) e
 func (r *CouponRepo) CountUserRedemptions(ctx context.Context, couponID, userID uuid.UUID) (int, error) {
 	var n int
 	if err := r.db.QueryRowContext(ctx,
-		`SELECT COUNT(*) FROM coupon_redemptions WHERE coupon_id=$1 AND user_id=$2`, couponID, userID).Scan(&n); err != nil {
+		`SELECT COUNT(*) FROM coupon_redemptions WHERE coupon_id=$1 AND user_id=$2 AND released_at IS NULL`, couponID, userID).Scan(&n); err != nil {
 		return 0, fmt.Errorf("count coupon redemptions: %w", err)
 	}
 	return n, nil
@@ -163,6 +164,86 @@ func (r *CouponRepo) RecordRedemption(ctx context.Context, couponID, userID, ord
 		return fmt.Errorf("record coupon redemption: %w", err)
 	}
 	return nil
+}
+
+// ClaimUsage — atomic limit-checked increment (M5). The predicate is
+// evaluated under the row lock the UPDATE takes, so two concurrent checkouts
+// can never both take the last use; the lock is held until the surrounding
+// transaction ends, which also serializes the per-user-limit check that the
+// service runs right after.
+func (r *CouponRepo) ClaimUsage(ctx context.Context, id uuid.UUID) (bool, error) {
+	res, err := r.db.ExecContext(ctx, `
+		UPDATE coupons SET used_count = used_count + 1, updated_at = NOW()
+		WHERE id = $1 AND (usage_limit = 0 OR used_count < usage_limit)`, id)
+	if err != nil {
+		return false, fmt.Errorf("claim coupon usage: %w", err)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return false, fmt.Errorf("claim coupon usage rows: %w", err)
+	}
+	return n > 0, nil
+}
+
+// ReleaseByOrder — one statement: flag the order's live redemptions as
+// released and give the uses back (floored at 0). Idempotent — already
+// released rows are not matched again.
+func (r *CouponRepo) ReleaseByOrder(ctx context.Context, orderID uuid.UUID) (int, error) {
+	var n int
+	err := r.db.QueryRowContext(ctx, `
+		WITH rel AS (
+			UPDATE coupon_redemptions SET released_at = NOW()
+			WHERE order_id = $1 AND released_at IS NULL
+			RETURNING coupon_id
+		), per AS (
+			SELECT coupon_id, COUNT(*) AS n FROM rel GROUP BY coupon_id
+		), upd AS (
+			UPDATE coupons c SET used_count = GREATEST(c.used_count - per.n, 0), updated_at = NOW()
+			FROM per WHERE c.id = per.coupon_id
+			RETURNING c.id
+		)
+		SELECT COALESCE((SELECT SUM(n) FROM per), 0)::int`, orderID).Scan(&n)
+	if err != nil {
+		return 0, fmt.Errorf("release coupon redemption: %w", err)
+	}
+	return n, nil
+}
+
+// ReclaimByOrder — inverse of ReleaseByOrder (a cancelled order revived by a
+// late payment really used its discount). No limit check: the discount is
+// already baked into the paid order. Idempotent.
+func (r *CouponRepo) ReclaimByOrder(ctx context.Context, orderID uuid.UUID) (int, error) {
+	var n int
+	err := r.db.QueryRowContext(ctx, `
+		WITH rec AS (
+			UPDATE coupon_redemptions SET released_at = NULL
+			WHERE order_id = $1 AND released_at IS NOT NULL
+			RETURNING coupon_id
+		), per AS (
+			SELECT coupon_id, COUNT(*) AS n FROM rec GROUP BY coupon_id
+		), upd AS (
+			UPDATE coupons c SET used_count = c.used_count + per.n, updated_at = NOW()
+			FROM per WHERE c.id = per.coupon_id
+			RETURNING c.id
+		)
+		SELECT COALESCE((SELECT SUM(n) FROM per), 0)::int`, orderID).Scan(&n)
+	if err != nil {
+		return 0, fmt.Errorf("reclaim coupon redemption: %w", err)
+	}
+	return n, nil
+}
+
+// OrderCurrency — currency of the order a redemption is recorded against.
+func (r *CouponRepo) OrderCurrency(ctx context.Context, orderID uuid.UUID) (string, error) {
+	var cur string
+	err := r.db.QueryRowContext(ctx, `SELECT currency FROM orders WHERE id = $1`, orderID).Scan(&cur)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return "", domain.ErrNotFound
+		}
+		return "", fmt.Errorf("coupon order currency: %w", err)
+	}
+	return cur, nil
 }
 
 var _ payment.CouponRepository = (*CouponRepo)(nil)

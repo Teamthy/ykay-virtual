@@ -121,6 +121,17 @@ type GradingRepository interface {
 	ListSubmissionsByAssignment(ctx context.Context, assignmentID uuid.UUID) ([]GradedSubmission, error)
 	// Grade — score + feedback + graded_by.
 	Grade(ctx context.Context, submissionID uuid.UUID, score *float64, feedback *string, gradedBy uuid.UUID) error
+	// SubmissionAssignment — the assignment a submission belongs to.
+	SubmissionAssignment(ctx context.Context, submissionID uuid.UUID) (uuid.UUID, error)
+	// AssignmentGraders — user IDs allowed to read/grade an assignment's
+	// submissions: the tutor of its cohort or lesson, and its author.
+	// ErrNotFound when the assignment does not exist.
+	AssignmentGraders(ctx context.Context, assignmentID uuid.UUID) ([]uuid.UUID, error)
+	// TutorTeachesStudent — true when the tutor has a real teaching link to
+	// the student: a confirmed seat in a cohort they teach, an active private
+	// package, a lesson they taught the student, or an assessment of theirs
+	// the student attempted.
+	TutorTeachesStudent(ctx context.Context, tutorProfileID, studentProfileID uuid.UUID) (bool, error)
 }
 
 type GradedSubmission struct {

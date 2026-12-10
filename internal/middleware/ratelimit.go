@@ -1,9 +1,11 @@
 package middleware
 
 import (
+	"crypto/subtle"
 	"net"
 	"net/http"
 	"os"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -55,6 +57,19 @@ func clientIP(r *http.Request) string {
 	if host, _, err := net.SplitHostPort(ip); err == nil {
 		ip = host
 	}
+	// The web app's server-side proxy (BFF) reaches the API from a small set
+	// of egress addresses, so without help every web user would share a
+	// bucket. It forwards the browser's address in X-BFF-Client-IP and proves
+	// it is the BFF with a shared secret; nobody else can assert an address
+	// this way. Checked first because it is the only authenticated source.
+	if secret := os.Getenv("BFF_SHARED_SECRET"); len(secret) >= 16 {
+		got := r.Header.Get("X-BFF-Secret")
+		if got != "" && subtle.ConstantTimeCompare([]byte(got), []byte(secret)) == 1 {
+			if fwd := strings.TrimSpace(r.Header.Get("X-BFF-Client-IP")); net.ParseIP(fwd) != nil {
+				return fwd
+			}
+		}
+	}
 	if os.Getenv("TRUST_PROXY") == "true" {
 		if os.Getenv("TRUST_CF_IP") == "true" {
 			if cf := strings.TrimSpace(r.Header.Get("CF-Connecting-IP")); cf != "" {
@@ -62,9 +77,28 @@ func clientIP(r *http.Request) string {
 			}
 		}
 		if xff := r.Header.Get("X-Forwarded-For"); xff != "" {
-			// XFF may be a comma-separated chain: client, proxy1, proxy2.
-			first, _, _ := strings.Cut(xff, ",")
-			if first = strings.TrimSpace(first); first != "" {
+			parts := strings.Split(xff, ",")
+			// TRUSTED_PROXY_HOPS=N: N proxies you control sit in front and
+			// each APPENDS the address it saw, so the real client is the Nth
+			// entry from the RIGHT. That entry cannot be forged — whatever a
+			// caller puts in their own X-Forwarded-For ends up further left.
+			if hops, err := strconv.Atoi(strings.TrimSpace(os.Getenv("TRUSTED_PROXY_HOPS"))); err == nil && hops > 0 {
+				idx := len(parts) - hops
+				if idx < 0 {
+					idx = 0
+				}
+				if v := strings.TrimSpace(parts[idx]); v != "" {
+					return v
+				}
+			}
+			// Legacy default (TRUSTED_PROXY_HOPS unset): leftmost entry. This
+			// is only safe when the edge proxy OVERWRITES X-Forwarded-For; if
+			// it appends, the leftmost value is caller-controlled and lets a
+			// client mint fresh rate-limit buckets. Set TRUSTED_PROXY_HOPS
+			// (or TRUST_CF_IP behind Cloudflare) in production. Brute-force
+			// protection for one-time codes and passwords does not rely on
+			// this value — it is enforced per account.
+			if first := strings.TrimSpace(parts[0]); first != "" {
 				return first
 			}
 		}

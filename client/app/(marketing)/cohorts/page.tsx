@@ -100,7 +100,7 @@ export default async function CohortsPage() {
                           {c.timezone} · {c.location_mode.replace(/_/g, " ").toLowerCase()}
                         </p>
                         {c.schedule_description && (
-                          <p className="line-clamp-2 text-[12px] leading-relaxed text-[#0F2A1A]/60">
+                          <p className="line-clamp-2 text-[12px] leading-relaxed text-[#0F2A1A]/70">
                             {c.schedule_description}
                           </p>
                         )}
@@ -120,7 +120,7 @@ export default async function CohortsPage() {
             </div>
           )}
           {total > cohorts.length && (
-            <p className="mt-8 text-center text-[13px] text-[#0F2A1A]/60">
+            <p className="mt-8 text-center text-[13px] text-[#0F2A1A]/70">
               Showing {cohorts.length} of {total} published cohorts.
             </p>
           )}
@@ -133,7 +133,7 @@ export default async function CohortsPage() {
 function EmptyCohorts({ failed }: { failed: boolean }) {
   return (
     <div className="mx-auto max-w-3xl rounded-[20px] border border-black/10 bg-white px-6 py-12 text-center shadow-[0_12px_40px_rgba(15,42,26,0.06)] sm:px-12">
-      <p className="text-[11px] font-bold uppercase tracking-[0.18em] text-[#0F2A1A]/50">
+      <p className="text-[11px] font-bold uppercase tracking-[0.18em] text-[#0F2A1A]/70">
         {failed ? "Catalogue unavailable" : "Nothing open right now"}
       </p>
       <h2 className="mt-3 font-display text-[clamp(1.8rem,4vw,2.8rem)] uppercase leading-[0.95] text-[#0F2A1A]">

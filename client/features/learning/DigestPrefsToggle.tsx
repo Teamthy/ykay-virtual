@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import { toast } from "sonner";
 import { getDigestPrefs, setDigestPrefs, type DigestPrefs } from "@/features/learning/api/digest";
 
 /**
@@ -11,16 +12,20 @@ import { getDigestPrefs, setDigestPrefs, type DigestPrefs } from "@/features/lea
 export function DigestPrefsToggle() {
   const [prefs, setPrefs] = useState<DigestPrefs | null>(null);
   const [saving, setSaving] = useState(false);
+  const [loadFailed, setLoadFailed] = useState(false);
+  const [attempt, setAttempt] = useState(0);
 
   useEffect(() => {
     let alive = true;
+    setLoadFailed(false);
     getDigestPrefs()
       .then((p) => alive && setPrefs(p))
-      .catch(() => alive && setPrefs({ enabled: true }));
+      // Never invent a state: a failed load is shown as such, not as "on".
+      .catch(() => alive && setLoadFailed(true));
     return () => {
       alive = false;
     };
-  }, []);
+  }, [attempt]);
 
   async function toggle(next: boolean) {
     if (!prefs) return;
@@ -30,15 +35,28 @@ export function DigestPrefsToggle() {
     try {
       const updated = await setDigestPrefs(next);
       setPrefs(updated);
-    } catch {
+      toast.success(updated.enabled ? "Weekly digest turned on" : "Weekly digest turned off");
+    } catch (e) {
       setPrefs(prefs); // revert on failure
+      toast.error(e instanceof Error ? e.message : "Could not save your digest preference");
     } finally {
       setSaving(false);
     }
   }
 
+  if (loadFailed && prefs === null) {
+    return (
+      <p className="text-sm text-[#0F2A1A]/70" role="alert">
+        We couldn&apos;t load your digest settings.{" "}
+        <button type="button" onClick={() => setAttempt((n) => n + 1)} className="font-semibold text-[#0F2A1A] underline">
+          Retry
+        </button>
+      </p>
+    );
+  }
+
   if (prefs === null) {
-    return <p className="text-sm text-[#0F2A1A]/60">Loading digest settings…</p>;
+    return <p className="text-sm text-[#0F2A1A]/70">Loading digest settings…</p>;
   }
 
   const lastSent = prefs.last_sent_at ? new Date(prefs.last_sent_at) : null;
@@ -53,7 +71,7 @@ export function DigestPrefsToggle() {
             practice activity — quiz attempts and average scores since the last
             digest. Learners with no activity are reported as such.
           </p>
-          <p className="mt-2 text-xs text-[#0F2A1A]/50">
+          <p className="mt-2 text-xs text-[#0F2A1A]/70">
             {lastSent
               ? `Last digest sent ${lastSent.toLocaleDateString(undefined, { year: "numeric", month: "short", day: "numeric" })}.`
               : "No digest sent yet."}

@@ -20,6 +20,7 @@ import { useSession } from "@/hooks/useSession";
 import { useQuery } from "@tanstack/react-query";
 import { apiFetch } from "@/lib/api";
 import { enrollmentWindow, type Cohort } from "@/features/cohorts/api/get";
+import { nextActionForBooking } from "@/features/bookings/types";
 import type { BookingResponse, InitiatePaymentResponse, Order, PaymentProvider } from "@/features/bookings/types";
 
 // Zod schema — client + server validation parity (AGENTS.md).
@@ -37,8 +38,13 @@ type Step =
   | { name: "form" }
   | { name: "creating" }
   | { name: "error"; message: string }
+  | { name: "paid"; orderId: string }
   | { name: "initiating" }
   | { name: "link"; booking: BookingResponse; payment: InitiatePaymentResponse };
+
+function newIdempotencyKey() {
+  return typeof crypto !== "undefined" && crypto.randomUUID ? crypto.randomUUID() : `ck-${Date.now()}`;
+}
 
 export function CheckoutClient({ cohort }: { cohort: Cohort }) {
   const queryClient = useQueryClient();
@@ -51,9 +57,10 @@ export function CheckoutClient({ cohort }: { cohort: Cohort }) {
     staleTime: 30_000,
   });
   const [step, setStep] = useState<Step>({ name: "form" });
-  const [idempotencyKey] = useState(() =>
-    typeof crypto !== "undefined" && crypto.randomUUID ? crypto.randomUUID() : `ck-${Date.now()}`
-  );
+  // One key per ORDER, not per mount: retrying after a failed payment
+  // initiation replays the same pending order (never a duplicate), and the
+  // key is only rotated once that order can no longer be paid.
+  const [idempotencyKey, setIdempotencyKey] = useState(newIdempotencyKey);
   const [couponCode, setCouponCode] = useState("");
   const [couponResult, setCouponResult] = useState<CouponValidation | null>(null);
   const [couponError, setCouponError] = useState<string | null>(null);
@@ -104,8 +111,19 @@ export function CheckoutClient({ cohort }: { cohort: Cohort }) {
           idempotency_key: idempotencyKey,
           coupon_code: couponResult?.code ?? undefined,
         });
-        if (!booking.payment_required) {
-          setStep({ name: "error", message: "This booking was already paid — please check your dashboard." });
+        // A replay (payment_required=false) only means the order already
+        // exists - it may still be unpaid. Go by the order status.
+        const action = nextActionForBooking(booking);
+        if (action === "paid") {
+          setStep({ name: "paid", orderId: booking.order.id });
+          return;
+        }
+        if (action === "dead") {
+          setIdempotencyKey(newIdempotencyKey());
+          setStep({
+            name: "error",
+            message: `Order ${booking.order.order_number} is ${booking.order.status.toLowerCase()} and can no longer be paid. Press pay again to start a fresh booking.`,
+          });
           return;
         }
         setStep({ name: "initiating" });
@@ -218,6 +236,18 @@ export function CheckoutClient({ cohort }: { cohort: Cohort }) {
 
   if (step.name === "link") {
     return <PaymentLinkCard order={step.booking.order} payment={step.payment} />;
+  }
+
+  if (step.name === "paid") {
+    return (
+      <div className="border rounded-2xl p-8 text-center space-y-4" role="status">
+        <h2 className="font-display text-2xl tracking-[0.02em] text-[#0F2A1A]">This booking is already paid</h2>
+        <p className="text-sm text-[#0F2A1A]/70">Your seat is secured - there is nothing more to pay.</p>
+        <Button variant="gold" size="lg" onClick={() => router.push(`/receipts/${step.orderId}`)}>
+          View receipt
+        </Button>
+      </div>
+    );
   }
 
   return (

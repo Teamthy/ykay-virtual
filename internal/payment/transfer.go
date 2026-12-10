@@ -132,7 +132,7 @@ func (p *PaystackProvider) CreateTransferRecipient(ctx context.Context, in Trans
 func (p *PaystackProvider) InitiateTransfer(ctx context.Context, amount float64, currency, recipientCode, reference, reason string) (TransferResult, error) {
 	env, err := p.paystackPost(ctx, "/transfer", map[string]any{
 		"source":    "balance",
-		"amount":    int64(amount * 100),
+		"amount":    ToMinorUnits(amount), // kobo, rounded (never truncated)
 		"currency":  currency,
 		"recipient": recipientCode,
 		"reference": reference,

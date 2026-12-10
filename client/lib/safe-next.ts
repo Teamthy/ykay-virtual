@@ -3,7 +3,7 @@
 // Every auth page that accepts a "next" target must validate it with
 // safeNextPath so a crafted ?next=https://evil.example can never turn the
 // login form into an open redirect. Rules:
-//   * must be a root-relative path ("/cohorts/utme-2026?tab=live")
+//   * must be a root-relative path ("/cohorts/utme-prep?tab=live")
 //   * no protocol-relative "//" or backslash/encoded-backslash tricks
 //   * no auth-loop targets (login -> login -> login ...)
 
@@ -16,6 +16,12 @@ const AUTH_PREFIXES = [
   "/reset-password",
   "/verify-email",
 ];
+
+/** True when the path is one of the sign-in/sign-up pages (never a return target). */
+export function isAuthPath(pathname: string): boolean {
+  const lower = pathname.toLowerCase();
+  return AUTH_PREFIXES.some((p) => lower === p || lower.startsWith(`${p}/`));
+}
 
 export function safeNextPath(raw: string | null | undefined): string | null {
   if (!raw) return null;

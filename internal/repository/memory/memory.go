@@ -904,6 +904,81 @@ var _ payment.PaymentWebhookRepository = (*WebhookMemory)(nil)
 type EscrowMemory struct {
 	mu   sync.RWMutex
 	rows map[uuid.UUID]*payment.EscrowHold
+	// orders/cohorts — sibling stores, linked by NewMemoryStore so the
+	// escrow backfill query (a SQL join in Postgres) can be mirrored here.
+	orders  *OrderMemory
+	cohorts *CohortMemory
+}
+
+// LinkStores wires the sibling stores ListPaidOrderIDsMissingHold joins on.
+func (m *EscrowMemory) LinkStores(orders *OrderMemory, cohorts *CohortMemory) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.orders, m.cohorts = orders, cohorts
+}
+
+// ListPaidOrderIDsMissingHold — mirrors the Postgres query: PAID orders with
+// a COHORT item whose cohort has a tutor, and no escrow hold. Oldest first.
+func (m *EscrowMemory) ListPaidOrderIDsMissingHold(ctx context.Context, cohortID *uuid.UUID, limit int) ([]uuid.UUID, error) {
+	m.mu.RLock()
+	orders, cohorts := m.orders, m.cohorts
+	held := map[uuid.UUID]bool{}
+	for _, h := range m.rows {
+		held[h.OrderID] = true
+	}
+	m.mu.RUnlock()
+	if orders == nil {
+		return []uuid.UUID{}, nil
+	}
+	type cand struct {
+		id uuid.UUID
+		at time.Time
+	}
+	var cands []cand
+	orders.mu.RLock()
+	for id, o := range orders.rows {
+		if o.Status != payment.OrderPaid || held[id] {
+			continue
+		}
+		for _, it := range orders.items[id] {
+			if it.ItemType != "COHORT" || (cohortID != nil && it.ReferenceID != *cohortID) {
+				continue
+			}
+			cands = append(cands, cand{id: id, at: o.CreatedAt})
+			break
+		}
+	}
+	orders.mu.RUnlock()
+	sort.Slice(cands, func(i, j int) bool {
+		if !cands[i].at.Equal(cands[j].at) {
+			return cands[i].at.Before(cands[j].at)
+		}
+		return cands[i].id.String() < cands[j].id.String()
+	})
+	out := []uuid.UUID{}
+	for _, c := range cands {
+		if cohorts != nil {
+			// Only cohorts that now have a tutor are backfillable.
+			items, _ := orders.ListItems(ctx, c.id)
+			ok := false
+			for _, it := range items {
+				if it.ItemType != "COHORT" {
+					continue
+				}
+				if co, err := cohorts.GetByID(ctx, it.ReferenceID); err == nil && co.TutorProfileID != nil {
+					ok = true
+				}
+			}
+			if !ok {
+				continue
+			}
+		}
+		out = append(out, c.id)
+		if limit > 0 && len(out) >= limit {
+			break
+		}
+	}
+	return out, nil
 }
 
 func NewEscrowMemory() *EscrowMemory { return &EscrowMemory{rows: map[uuid.UUID]*payment.EscrowHold{}} }
@@ -1111,6 +1186,72 @@ func (m *PayoutMemory) ListByTutorProfileID(_ context.Context, tutorProfileID uu
 		out = out[:limit]
 	}
 	return out, nil
+}
+
+// TransitionStatus — compare-and-set, mirroring the Postgres semantics.
+func (m *PayoutMemory) TransitionStatus(_ context.Context, id uuid.UUID, from []payment.PayoutStatus, to payment.PayoutStatus,
+	providerRef *string, processedAt *time.Time, failureReason *string) (bool, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	p, ok := m.rows[id]
+	if !ok {
+		return false, nil
+	}
+	match := false
+	for _, f := range from {
+		if p.Status == f {
+			match = true
+		}
+	}
+	if !match {
+		return false, nil
+	}
+	p.Status = to
+	if providerRef != nil {
+		p.ProviderReference = providerRef
+	}
+	if processedAt != nil {
+		p.ProcessedAt = processedAt
+	}
+	p.FailureReason = failureReason
+	return true, nil
+}
+
+// BeginTransferAttempt — mirrors the Postgres claim statement.
+func (m *PayoutMemory) BeginTransferAttempt(_ context.Context, id uuid.UUID) (int, bool, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	p, ok := m.rows[id]
+	if !ok {
+		return 0, false, nil
+	}
+	if p.Status != payment.PayoutPending && p.Status != payment.PayoutFailed {
+		return 0, false, nil
+	}
+	if p.OTPRequired && p.TransferCode != nil {
+		return 0, false, nil
+	}
+	if p.Status == payment.PayoutFailed || p.TransferAttempts == 0 {
+		p.TransferAttempts++
+	}
+	p.Status = payment.PayoutProcessing
+	p.TransferCode = nil
+	p.OTPRequired = false
+	p.FailureReason = nil
+	return p.TransferAttempts, true, nil
+}
+
+// GetByTransferCode — payout lookup for transfer webhooks.
+func (m *PayoutMemory) GetByTransferCode(_ context.Context, transferCode string) (*payment.Payout, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	for _, p := range m.rows {
+		if p.TransferCode != nil && *p.TransferCode == transferCode {
+			cp := *p
+			return &cp, nil
+		}
+	}
+	return nil, domain.ErrNotFound
 }
 
 var _ payment.PayoutRepository = (*PayoutMemory)(nil)

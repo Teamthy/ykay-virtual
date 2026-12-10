@@ -1,3 +1,4 @@
+import { jsonLd as ldJson } from "@/lib/json-ld";
 import { breadcrumbJsonLd } from "@/lib/seo";
 
 export type Crumb = { name: string; href?: string };
@@ -15,7 +16,7 @@ export function Breadcrumbs({ items }: { items: Crumb[] }) {
     <>
       <script
         type="application/ld+json"
-        dangerouslySetInnerHTML={{ __html: JSON.stringify(jsonLd) }}
+        dangerouslySetInnerHTML={{ __html: ldJson(jsonLd) }}
       />
       <nav aria-label="Breadcrumb" className="text-xs text-[#0F2A1A]/65 mb-6">
         <ol className="flex flex-wrap items-center gap-1.5">

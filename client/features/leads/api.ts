@@ -47,6 +47,24 @@ export async function captureLead(
   return res.data;
 }
 
+export type SupportTicketInput = {
+  email: string;
+  subject: string;
+  message: string;
+};
+
+/**
+ * Opens a support ticket (POST /support/tickets, public). Goes through
+ * apiFetch - i.e. the same-origin /api/v1 proxy - and THROWS on a non-2xx
+ * answer, so a form can never show "received" for a request that failed.
+ */
+export async function createSupportTicket(input: SupportTicketInput): Promise<void> {
+  await apiFetch<unknown>("/support/tickets", {
+    method: "POST",
+    body: JSON.stringify(input),
+  });
+}
+
 export async function listLeads(params: {
   status?: string;
   page?: number;

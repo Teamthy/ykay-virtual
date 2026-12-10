@@ -2,6 +2,7 @@ package httpapi
 
 import (
 	"net/http"
+	"os"
 	"strings"
 
 	"ykay-virtual/internal/domain/payment"
@@ -137,9 +138,18 @@ func (h *PaymentHandler) Webhook(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	signature := r.Header.Get("X-Paystack-Signature")
-	if signature == "" {
-		signature = r.Header.Get("verif-hash") // flutterwave
+	// Each provider authenticates differently — read ITS header only, so a
+	// header meant for one provider can never be evaluated by the other.
+	var signature string
+	switch provider {
+	case payment.ProviderFlutterwave:
+		// Flutterwave echoes the dashboard "Secret hash" in verif-hash; the
+		// provider compares it (constant-time) with the configured hash.
+		signature = r.Header.Get("verif-hash")
+		secret = flutterwaveWebhookHash(secret)
+	default:
+		// Paystack: HMAC-SHA512 of the raw body.
+		signature = r.Header.Get("X-Paystack-Signature")
 	}
 
 	res, err := h.svc.ProcessWebhook(r.Context(), provider, payload, signature, secret)
@@ -148,6 +158,21 @@ func (h *PaymentHandler) Webhook(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	pkg.WriteSuccess(w, http.StatusOK, res, nil)
+}
+
+// flutterwaveWebhookHash — the value Flutterwave's `verif-hash` header must
+// equal. Flutterwave's "Secret hash" is a value the merchant chooses in the
+// dashboard, distinct from the API secret key; set it in
+// FLUTTERWAVE_SECRET_HASH (alias FLUTTERWAVE_WEBHOOK_HASH). When neither is
+// set we fall back to the configured Flutterwave secret, which keeps
+// deployments that entered the same value in the dashboard working.
+func flutterwaveWebhookHash(configuredSecret string) string {
+	for _, k := range []string{"FLUTTERWAVE_SECRET_HASH", "FLUTTERWAVE_WEBHOOK_HASH"} {
+		if v := strings.TrimSpace(os.Getenv(k)); v != "" {
+			return v
+		}
+	}
+	return configuredSecret
 }
 
 // VerifyOrder — POST /me/orders/{orderId}/verify (F-3).

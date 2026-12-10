@@ -1,7 +1,9 @@
+import { jsonLd as ldJson } from "@/lib/json-ld";
 import type { Metadata } from "next";
 import { notFound } from "next/navigation";
 import { buildMetadata, courseJsonLd } from "@/lib/seo";
 import { getCohortSSR } from "@/features/cohorts/api/get";
+import { nullIfMissing } from "@/lib/api-error";
 import { getCohortLessonsSSR } from "@/features/cohorts/api/lessons";
 import Link from "next/link";
 import { PageHero } from "@/components/layout/PageHero";
@@ -38,13 +40,10 @@ export async function generateMetadata(props: Props): Promise<Metadata> {
 
 export default async function CohortDetailPage(props: Props) {
   const params = await props.params;
-  let cohort;
-  try {
-    cohort = await getCohortSSR(params.id);
-  } catch {
-    notFound();
-  }
-  if (cohort.status !== "PUBLISHED") notFound();
+  // 404 only for a cohort the API says is missing; rethrow API blips so ISR
+  // does not cache a 404 for a real cohort.
+  const cohort = await nullIfMissing(() => getCohortSSR(params.id));
+  if (!cohort || cohort.status !== "PUBLISHED") notFound();
 
   let lessons: Awaited<ReturnType<typeof getCohortLessonsSSR>> = [];
   try {
@@ -67,7 +66,7 @@ export default async function CohortDetailPage(props: Props) {
     <main>
       <script
         type="application/ld+json"
-        dangerouslySetInnerHTML={{ __html: JSON.stringify(course) }}
+        dangerouslySetInnerHTML={{ __html: ldJson(course) }}
       />
       <PageHero
         cover="/hero/cohorts.jpg"

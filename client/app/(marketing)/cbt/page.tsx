@@ -1,3 +1,4 @@
+import { jsonLd as ldJson } from "@/lib/json-ld";
 import type { Metadata } from "next";
 import Link from "next/link";
 import { ArrowRight, BookOpenCheck, Dices, ShieldCheck } from "lucide-react";
@@ -37,7 +38,7 @@ export default function CbtPage() {
 
   return (
     <main>
-      <script type="application/ld+json" dangerouslySetInnerHTML={{ __html: JSON.stringify(breadcrumb) }} />
+      <script type="application/ld+json" dangerouslySetInnerHTML={{ __html: ldJson(breadcrumb) }} />
       <PageHero
         cover="/home/card-cbt.jpg"
         eyebrow="Computer-based practice"
@@ -52,7 +53,7 @@ export default function CbtPage() {
 
       <section className="w-full bg-white py-14 lg:py-20">
         <div className="container-x">
-          <p className="text-[11px] font-bold uppercase tracking-[0.18em] text-[#0F2A1A]/55">What a sitting is</p>
+          <p className="text-[11px] font-bold uppercase tracking-[0.18em] text-[#0F2A1A]/70">What a sitting is</p>
           <h2 className="mt-3 max-w-[16ch] font-display text-[clamp(2rem,4vw,3.4rem)] uppercase leading-[0.95] text-[#0F2A1A]">
             Practice, not a forecast
           </h2>

@@ -35,3 +35,21 @@ export const DASHBOARD_ROLES: Record<string, string[]> = {
   "/lms": ["PARENT", "STUDENT", "TUTOR"],
   "/lms/tutor": ["TUTOR"],
 };
+
+/**
+ * Role guard for a dashboard console. Given the console's home path (a key of
+ * DASHBOARD_ROLES) and the signed-in user's roles, returns where the user
+ * should be sent instead, or null when they may stay.
+ *
+ * Admins may view any console. A user whose own home IS this console is never
+ * redirected (no-role / institution-only accounts fall back to /dashboard, and
+ * must not loop).
+ */
+export function dashboardRedirectFor(home: string, roles: string[]): string | null {
+  const allowed = DASHBOARD_ROLES[home];
+  if (!allowed) return null;
+  if (isAdmin(roles)) return null;
+  if (roles.some((r) => allowed.includes(r))) return null;
+  const target = homeForRoles(roles);
+  return target === home ? null : target;
+}

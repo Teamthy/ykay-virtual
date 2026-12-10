@@ -1,3 +1,4 @@
+import { jsonLd as ldJson } from "@/lib/json-ld";
 import type { Metadata } from "next";
 import { PageHero } from "@/components/layout/PageHero";
 import { buildMetadata, breadcrumbJsonLd } from "@/lib/seo";
@@ -26,7 +27,7 @@ export default function ForSchoolsPage() {
     <main>
       <script
         type="application/ld+json"
-        dangerouslySetInnerHTML={{ __html: JSON.stringify(breadcrumb) }}
+        dangerouslySetInnerHTML={{ __html: ldJson(breadcrumb) }}
       />
 
       <PageHero

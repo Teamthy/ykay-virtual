@@ -135,7 +135,7 @@ export function ProgrammesHub() {
             />
           </label>
           <div className="flex flex-wrap items-center gap-2">
-            <span className="text-[11px] font-bold uppercase tracking-wide text-[#0F2A1A]/50">Format</span>
+            <span className="text-[11px] font-bold uppercase tracking-wide text-[#0F2A1A]/70">Format</span>
             {FORMATS.map((f) => (
               <button key={f} type="button" onClick={() => toggle(format, f, setFormat, "format")} className={chip(format === f)}>
                 {f.replace(/_/g, " ").toLowerCase()}
@@ -168,7 +168,7 @@ export function ProgrammesHub() {
           />
         ) : (
           <>
-            <p className="mb-4 text-[13px] text-[#0F2A1A]/60">
+            <p className="mb-4 text-[13px] text-[#0F2A1A]/70">
               Showing {programmes.length} published programme{programmes.length === 1 ? "" : "s"}
             </p>
             <div className="grid gap-4 sm:grid-cols-2">
@@ -196,7 +196,7 @@ export function ProgrammesHub() {
 function FilterBlock({ label, children }: { label: string; children: React.ReactNode }) {
   return (
     <div className="mt-5">
-      <p className="mb-2 text-[11px] font-bold uppercase tracking-wide text-[#0F2A1A]/50">{label}</p>
+      <p className="mb-2 text-[11px] font-bold uppercase tracking-wide text-[#0F2A1A]/70">{label}</p>
       {children}
     </div>
   );

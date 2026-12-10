@@ -1,6 +1,7 @@
 "use client";
 
 import Link from "next/link";
+import { DigestPrefsToggle } from "@/features/learning/DigestPrefsToggle";
 import { loginWithReturn } from "@/lib/safe-next";
 import { useRouter } from "next/navigation";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
@@ -116,16 +117,9 @@ export default function AccountPage() {
     }
   }, [user]);
 
-  // Preferences (client-side; documented in the privacy policy)
-  const PREFS_KEY = "yk-virtual-email-prefs";
-  const [prefs, setPrefs] = useState<Record<string, boolean>>({});
-  useEffect(() => {
-    try {
-      setPrefs(JSON.parse(localStorage.getItem(PREFS_KEY) ?? "{}"));
-    } catch {
-      setPrefs({});
-    }
-  }, []);
+  // Email preferences are server-side only (GET/PUT /me/digest-prefs via
+  // DigestPrefsToggle). The old localStorage-only switches were removed: they
+  // changed nothing about what the server emails.
 
   const saveProfile = useMutation({
     mutationFn: () =>
@@ -214,16 +208,6 @@ export default function AccountPage() {
       ),
   });
   const [confirmDelete, setConfirmDelete] = useState("");
-
-  const togglePref = (key: string) => {
-    const next = { ...prefs, [key]: !prefs[key] };
-    setPrefs(next);
-    try {
-      localStorage.setItem(PREFS_KEY, JSON.stringify(next));
-    } catch {
-      /* ignore */
-    }
-  };
 
   if (isLoading || !user)
     return <p className="py-24 text-center text-[#0F2A1A]/65">Loading…</p>;
@@ -576,30 +560,26 @@ export default function AccountPage() {
           {tab === "Preferences" && (
             <section className="rounded-2xl border border-black/10 bg-white p-6 shadow-sm">
               <h2 className="text-lg font-bold text-[#0F2A1A]">Email preferences</h2>
-              <p className="mt-1 text-sm text-[#0F2A1A]/65">
-                Stored on this device for now — server-side preferences ship
-                with the notification centre.
+              {(user.roles ?? []).includes("PARENT") ? (
+                <>
+                  <p className="mt-1 text-sm text-[#0F2A1A]/65">
+                    Saved to your account, so the choice follows you on every
+                    device.
+                  </p>
+                  <div className="mt-4">
+                    <DigestPrefsToggle />
+                  </div>
+                </>
+              ) : (
+                <p className="mt-1 text-sm text-[#0F2A1A]/65">
+                  There are no optional emails to manage on this account yet.
+                </p>
+              )}
+              <p className="mt-4 text-sm text-[#0F2A1A]/65">
+                Booking confirmations, payment receipts and security emails
+                are always sent - they are part of your account records and
+                cannot be switched off here.
               </p>
-              <div className="mt-4 space-y-3">
-                {[
-                  ["booking", "Booking confirmations & payment receipts"],
-                  ["progress", "Progress reports & tutor feedback"],
-                  ["promo", "Programme offers & study tips"],
-                ].map(([key, label]) => (
-                  <label
-                    key={key}
-                    className="flex items-center justify-between rounded-xl border border-black/10 px-4 py-3 text-sm"
-                  >
-                    <span className="font-medium text-[#0F2A1A]/75">{label}</span>
-                    <input
-                      type="checkbox"
-                      checked={prefs[key] ?? true}
-                      onChange={() => togglePref(key)}
-                      className="size-4 accent-[#D6FF57]"
-                    />
-                  </label>
-                ))}
-              </div>
             </section>
           )}
 

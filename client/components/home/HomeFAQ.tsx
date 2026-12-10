@@ -1,3 +1,4 @@
+import { jsonLd as ldJson } from "@/lib/json-ld";
 import { faqJsonLd } from "@/lib/seo";
 import Link from "next/link";
 import { ArrowRight } from "lucide-react";
@@ -34,7 +35,7 @@ export function HomeFAQ() {
   const jsonLd = faqJsonLd(FAQS.map((f) => ({ question: f.q, answer: f.a })));
   return (
     <section className="relative w-full overflow-hidden bg-[#F9F6ED]">
-      <script type="application/ld+json" dangerouslySetInnerHTML={{ __html: JSON.stringify(jsonLd) }} />
+      <script type="application/ld+json" dangerouslySetInnerHTML={{ __html: ldJson(jsonLd) }} />
       <div className="relative mx-auto w-full max-w-[1920px] px-4 py-12 sm:px-6 lg:px-8 xl:px-12 2xl:px-16 lg:py-20">
         <div className="grid gap-8 lg:grid-cols-[0.9fr_1.1fr] max-w-[1200px] mx-auto items-start">
           {/* left */}

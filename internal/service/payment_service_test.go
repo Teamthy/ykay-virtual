@@ -305,7 +305,10 @@ func TestReleaseEscrow_CreatesPayout(t *testing.T) {
 	assert.ErrorIs(t, err, domain.ErrConflict)
 }
 
-func TestRefundEscrow_CreditsWallet(t *testing.T) {
+// M3: the hold's payment went through a gateway, so the refund goes back
+// through the gateway ONLY — crediting the wallet as well was a double
+// liability (card refund + spendable wallet balance for the same money).
+func TestRefundEscrow_GatewayRefundDoesNotAlsoCreditWallet(t *testing.T) {
 	env := newTestEnv(t)
 	ctx := context.Background()
 	ref := "YKAY-20260811-REF001"
@@ -324,10 +327,10 @@ func TestRefundEscrow_CreditsWallet(t *testing.T) {
 	h, _ := env.store.Escrow.GetByID(ctx, holds[0].ID)
 	assert.Equal(t, payment.EscrowRefunded, h.Status)
 
-	// Wallet credited 75,000 (wallet auto-created at booking).
+	// Gateway refunded ⇒ wallet untouched (wallet auto-created at booking).
 	w, err := env.store.Wallets.GetByUserID(ctx, env.parent)
 	require.NoError(t, err)
-	assert.Equal(t, 75000.0, w.Balance)
+	assert.Equal(t, 0.0, w.Balance)
 
 	o, _ := env.store.Orders.GetByID(ctx, orderID)
 	assert.Equal(t, payment.OrderRefunded, o.Status)

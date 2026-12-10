@@ -37,7 +37,7 @@ func TestAuthorizeEnrollment_SelfAdult(t *testing.T) {
 	env := newTestEnv(t)
 	ctx := context.Background()
 	learner := uuid.New()
-	dob := time.Date(2000, 1, 1, 0, 0, 0, 0, time.UTC)
+	dob := time.Now().UTC().AddDate(-26, 0, 0)
 	pid := seedProfile(t, env.store, learner, &dob)
 
 	// The learner IS the actor and is 26 → self-enrollment allowed.
@@ -49,7 +49,7 @@ func TestAuthorizeEnrollment_SelfMinorNoGuardian_Forbidden(t *testing.T) {
 	env := newTestEnv(t)
 	ctx := context.Background()
 	learner := uuid.New()
-	dob := time.Date(2015, 1, 1, 0, 0, 0, 0, time.UTC) // 11 years old
+	dob := time.Now().UTC().AddDate(-11, 0, 0) // 11 years old
 	pid := seedProfile(t, env.store, learner, &dob)
 
 	err := env.booking.authorizeEnrollment(ctx, pid, learner)
@@ -60,7 +60,7 @@ func TestAuthorizeEnrollment_SelfMinorWithGuardian_Allowed(t *testing.T) {
 	env := newTestEnv(t)
 	ctx := context.Background()
 	learner := uuid.New()
-	dob := time.Date(2015, 1, 1, 0, 0, 0, 0, time.UTC)
+	dob := time.Now().UTC().AddDate(-11, 0, 0)
 	pid := seedProfile(t, env.store, learner, &dob)
 
 	// A guardian links to the minor's profile → allowed.
@@ -82,7 +82,7 @@ func TestCreateCohortBooking_SelfEnrollmentMinorBlocked(t *testing.T) {
 	env := newTestEnv(t)
 	ctx := context.Background()
 	learner := uuid.New()
-	dob := time.Date(2014, 6, 1, 0, 0, 0, 0, time.UTC)
+	dob := time.Now().UTC().AddDate(-12, 0, 0)
 	pid := seedProfile(t, env.store, learner, &dob)
 
 	_, err := env.booking.CreateCohortBooking(ctx, CreateCohortBookingInput{
@@ -99,7 +99,7 @@ func TestCreateCohortBooking_SelfEnrollmentAdultSucceeds(t *testing.T) {
 	env := newTestEnv(t)
 	ctx := context.Background()
 	learner := uuid.New()
-	dob := time.Date(2003, 3, 1, 0, 0, 0, 0, time.UTC)
+	dob := time.Now().UTC().AddDate(-23, 0, 0)
 	pid := seedProfile(t, env.store, learner, &dob)
 
 	res, err := env.booking.CreateCohortBooking(ctx, CreateCohortBookingInput{

@@ -84,6 +84,21 @@ func (r *PlusRepo) UpsertPlan(ctx context.Context, p *plus.Plan) error {
 	return nil
 }
 
+// InsertPlanIfMissing — seed-only insert (M6). ON CONFLICT DO NOTHING: an
+// existing plan row — including one whose price or is_active an admin
+// changed — is left exactly as it is.
+func (r *PlusRepo) InsertPlanIfMissing(ctx context.Context, p *plus.Plan) error {
+	_, err := r.db.ExecContext(ctx, `
+		INSERT INTO subscription_plans (code, name, billing, price, currency, trial_days, is_active)
+		VALUES ($1,$2,$3,$4,$5,$6,$7)
+		ON CONFLICT (code) DO NOTHING`,
+		p.Code, p.Name, p.Billing, p.Price, p.Currency, p.TrialDays, p.IsActive)
+	if err != nil {
+		return fmt.Errorf("seed plus plan: %w", err)
+	}
+	return nil
+}
+
 func (r *PlusRepo) GetActiveByUser(ctx context.Context, userID uuid.UUID, now time.Time) (*plus.Subscription, error) {
 	row := r.db.QueryRowContext(ctx, `
 		SELECT id, user_id, plan_code, status, started_at, trial_ends_at, ends_at, auto_renew, created_at, updated_at
@@ -110,6 +125,15 @@ func (r *PlusRepo) Activate(ctx context.Context, s *plus.Subscription) error {
 		return fmt.Errorf("activate plus subscription: %w", err)
 	}
 	return nil
+}
+
+func (r *PlusRepo) HasEverSubscribed(ctx context.Context, userID uuid.UUID) (bool, error) {
+	var exists bool
+	if err := r.db.QueryRowContext(ctx,
+		`SELECT EXISTS (SELECT 1 FROM subscriptions WHERE user_id = $1)`, userID).Scan(&exists); err != nil {
+		return false, fmt.Errorf("check plus subscription history: %w", err)
+	}
+	return exists, nil
 }
 
 func (r *PlusRepo) Cancel(ctx context.Context, id uuid.UUID) error {

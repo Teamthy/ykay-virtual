@@ -1,9 +1,11 @@
+import { jsonLd as ldJson } from "@/lib/json-ld";
 import type { Metadata } from "next";
 import { notFound } from "next/navigation";
 import { buildMetadata, courseJsonLd, faqJsonLd } from "@/lib/seo";
 import { Breadcrumbs } from "@/components/Breadcrumbs";
 import { InnerHero } from "@/components/layout/InnerHero";
 import { API_BASE, apiFetchSSR } from "@/lib/server-api";
+import { nullIfMissing } from "@/lib/api-error";
 import Link from "next/link";
 import { ProgrammeDetailTabs } from "@/features/programmes/components/ProgrammeDetailTabs";
 import { LeadCapture } from "@/features/leads/LeadCapture";
@@ -63,15 +65,14 @@ export async function generateMetadata(props: Props): Promise<Metadata> {
 // Cohorts | Private Tuition | Tutors | FAQ).
 export default async function ProgrammeDetailPage(props: Props) {
   const params = await props.params;
-  let p: ProgrammeDetail | null = null;
-  try {
+  // 404 only when the API says the programme does not exist; a timeout/5xx
+  // is rethrown (error boundary) so ISR never caches a 404 for a live page.
+  const p = await nullIfMissing(async () => {
     const res = await apiFetchSSR<ProgrammeDetail>(
       `/programmes/${params.slug}`,
     );
-    p = res.data;
-  } catch {
-    p = null;
-  }
+    return res.data ?? null;
+  });
   if (!p) return notFound();
 
   const course = courseJsonLd({
@@ -96,11 +97,11 @@ export default async function ProgrammeDetailPage(props: Props) {
     <main className="container-x py-12">
       <script
         type="application/ld+json"
-        dangerouslySetInnerHTML={{ __html: JSON.stringify(course) }}
+        dangerouslySetInnerHTML={{ __html: ldJson(course) }}
       />
       <script
         type="application/ld+json"
-        dangerouslySetInnerHTML={{ __html: JSON.stringify(faq) }}
+        dangerouslySetInnerHTML={{ __html: ldJson(faq) }}
       />
       <Breadcrumbs
         items={[

@@ -75,6 +75,12 @@ type EscrowHoldRepository interface {
 	// expire_stale_booking_holds cron (Tuteria parity: 3-day auto release).
 	ListStaleHeld(ctx context.Context, now time.Time, limit int) ([]EscrowHold, error)
 	ListByTutorProfileID(ctx context.Context, tutorProfileID uuid.UUID, limit int) ([]EscrowHold, error)
+	// ListPaidOrderIDsMissingHold — PAID orders that bought a COHORT seat but
+	// have no escrow hold (the cohort had no tutor when the payment settled,
+	// so there was nobody to hold the money for). Feeds the escrow backfill
+	// that runs when a tutor is assigned and from the worker sweep. A nil
+	// cohortID scans every cohort that now has a tutor. Oldest orders first.
+	ListPaidOrderIDsMissingHold(ctx context.Context, cohortID *uuid.UUID, limit int) ([]uuid.UUID, error)
 }
 
 type PayoutRepository interface {
@@ -87,6 +93,24 @@ type PayoutRepository interface {
 	// SetTransferMeta records (or clears, with nil transferCode) the Paystack
 	// transfer_code + OTP flag on a payout (initiate/finalize flow).
 	SetTransferMeta(ctx context.Context, id uuid.UUID, transferCode *string, otpRequired bool) error
+	// TransitionStatus — atomic compare-and-set: moves the payout to `to`
+	// ONLY when its current status is one of `from`. Returns false when a
+	// concurrent actor (second worker, admin click, provider webhook) already
+	// moved it — the caller must then NOT move money / record a result.
+	// providerRef and processedAt overwrite the stored values only when
+	// non-nil; failureReason is always stored (nil clears it).
+	TransitionStatus(ctx context.Context, id uuid.UUID, from []PayoutStatus, to PayoutStatus,
+		providerRef *string, processedAt *time.Time, failureReason *string) (bool, error)
+	// BeginTransferAttempt — claims a PENDING or FAILED payout for a bank
+	// transfer: status → PROCESSING, previous transfer code / OTP flag /
+	// failure reason cleared, and the attempt counter bumped when this is the
+	// first attempt or a retry after a FAILED one. Returns the attempt number
+	// (see Payout.TransferReference) and ok=false when the payout is not
+	// claimable (already PROCESSING/PAID, or waiting on a finalize OTP).
+	BeginTransferAttempt(ctx context.Context, id uuid.UUID) (attempt int, ok bool, err error)
+	// GetByTransferCode — lookup for provider transfer webhooks that carry
+	// only the provider's transfer code.
+	GetByTransferCode(ctx context.Context, transferCode string) (*Payout, error)
 }
 
 // WalletLedgerEntry — journal metadata attached to a wallet mutation.
@@ -125,6 +149,26 @@ type CouponRepository interface {
 	List(ctx context.Context, page, pageSize int) ([]Coupon, int64, error)
 	Update(ctx context.Context, c *Coupon) error
 	IncrementUsage(ctx context.Context, id uuid.UUID, by int) error
+	// ClaimUsage — atomic, limit-checked usage increment:
+	//   UPDATE coupons SET used_count = used_count + 1
+	//   WHERE id = $1 AND (usage_limit = 0 OR used_count < usage_limit)
+	// Returns false when the coupon is exhausted. In Postgres the UPDATE
+	// also row-locks the coupon until the surrounding transaction ends, so
+	// every concurrent redeemer of the same coupon is serialized behind it
+	// (the per-user limit is checked under that lock).
+	ClaimUsage(ctx context.Context, id uuid.UUID) (bool, error)
+	// ReleaseByOrder — gives back the redemption(s) recorded for an order
+	// that was cancelled/expired/refunded: marks them released and
+	// decrements used_count (floored at 0). Idempotent; returns how many
+	// redemptions were released.
+	ReleaseByOrder(ctx context.Context, orderID uuid.UUID) (int, error)
+	// ReclaimByOrder — inverse of ReleaseByOrder for a cancelled order that
+	// is revived by a late payment: the discount was really used, so the
+	// redemption counts again. Idempotent.
+	ReclaimByOrder(ctx context.Context, orderID uuid.UUID) (int, error)
+	// OrderCurrency — currency of the order a redemption is being recorded
+	// for (FIXED coupons are only valid in their own currency).
+	OrderCurrency(ctx context.Context, orderID uuid.UUID) (string, error)
 	// CountUserRedemptions returns how many times a user has used a coupon.
 	CountUserRedemptions(ctx context.Context, couponID, userID uuid.UUID) (int, error)
 	// RecordRedemption stores one redemption linked to an order.

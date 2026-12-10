@@ -77,7 +77,10 @@ func (s *LeadService) Capture(ctx context.Context, in CaptureLeadInput) (*leads.
 	if in.Name == "" || len(in.Name) > 255 {
 		return nil, fmt.Errorf("%w: name is required (max 255 chars)", domain.ErrInvalidInput)
 	}
-	if in.Phone == "" || len(in.Phone) > 40 {
+	// A callback needs a number to call. A general-interest lead (newsletter
+	// sign-up) is reachable by email alone, so the phone is optional there.
+	emailOnlyOK := in.Intent == leads.IntentGeneralInterest && in.Email != ""
+	if len(in.Phone) > 40 || (in.Phone == "" && !emailOnlyOK) {
 		return nil, fmt.Errorf("%w: a valid phone number is required so we can reach you", domain.ErrInvalidInput)
 	}
 	if in.Email != "" {

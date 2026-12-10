@@ -31,7 +31,7 @@ func (h *PlusTeamsHandler) GetAllocation(w http.ResponseWriter, r *http.Request)
 		WriteAppError(w, pkg.BadRequest("invalid institution id", nil))
 		return
 	}
-	a, err := h.svc.GetAllocation(r.Context(), id)
+	a, err := h.svc.GetAllocation(r.Context(), actor.UserID, id, actor.IsAdmin)
 	if err != nil {
 		WriteAppError(w, err)
 		return

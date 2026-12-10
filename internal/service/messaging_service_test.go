@@ -6,8 +6,10 @@ import (
 
 	"ykay-virtual/internal/domain"
 	"ykay-virtual/internal/domain/booking"
+	"ykay-virtual/internal/domain/identity"
 	"ykay-virtual/internal/domain/messaging"
 	"ykay-virtual/internal/domain/payment"
+	tutordom "ykay-virtual/internal/domain/tutor"
 	"ykay-virtual/internal/repository/memory"
 
 	"github.com/google/uuid"
@@ -39,8 +41,22 @@ func newMsgEnv(t *testing.T) *msgEnv {
 	}
 	require.NoError(t, store.PrivatePkgs.Create(context.Background(), pkg))
 
+	// The package's real parties: its tutor (profile → user) and a guardian
+	// linked to its learner. Conversation participants are derived from these.
+	vet := memory.NewVettingMemory()
+	require.NoError(t, vet.CreateProfile(context.Background(), &tutordom.TutorProfile{
+		ID: pkg.TutorProfileID, UserID: tutor, DisplayName: "T", Slug: "t",
+	}))
+	require.NoError(t, store.Students.Create(context.Background(), &identity.StudentProfile{
+		ID: pkg.StudentProfileID, FirstName: "Kid", LastName: "One", Timezone: "Africa/Lagos",
+	}))
+	require.NoError(t, store.StudentLinks.Create(context.Background(), &identity.ParentStudentLink{
+		ParentUserID: parent, StudentProfileID: pkg.StudentProfileID, Relationship: "PARENT", IsPrimary: true,
+	}))
+
 	svc := NewMessagingService(conv, memory.NewMessageMemory(conv), memory.NewNotificationMemory(),
-		store.PrivatePkgs, store.Cohorts, nil)
+		store.PrivatePkgs, store.Cohorts, nil).
+		WithContactDeps(vet, store.Enrollments, store.Students, store.Users)
 	return &msgEnv{
 		conv: conv, msg: memory.NewMessageMemory(conv), notif: memory.NewNotificationMemory(),
 		svc: svc, tutor: tutor, parent: parent, pkg: pkg.ID,
@@ -231,4 +247,32 @@ func TestDashboard_Lessons(t *testing.T) {
 	tutorLessons, err := svc.TutorLessons(context.Background(), tutor, 50)
 	require.NoError(t, err)
 	assert.Len(t, tutorLessons, 2)
+}
+
+// A user with no relationship to the package can neither create its thread
+// nor be handed the existing one, and client-supplied participants are ignored.
+func TestCreateBookingConversation_OutsiderForbidden_ParticipantsDerived(t *testing.T) {
+	env := newMsgEnv(t)
+	ctx := context.Background()
+	outsider := uuid.New()
+	victim := uuid.New()
+
+	_, err := env.svc.CreateBookingConversation(ctx, env.pkg, []uuid.UUID{outsider, victim}, outsider)
+	assert.ErrorIs(t, err, domain.ErrForbidden)
+
+	// The parent tries to drag an unrelated user in: that user is not added.
+	conv, err := env.svc.CreateBookingConversation(ctx, env.pkg, []uuid.UUID{victim}, env.parent)
+	require.NoError(t, err)
+	in, err := env.conv.IsParticipant(ctx, conv.ID, victim)
+	require.NoError(t, err)
+	assert.False(t, in)
+	for _, u := range []uuid.UUID{env.parent, env.tutor} {
+		ok, err := env.conv.IsParticipant(ctx, conv.ID, u)
+		require.NoError(t, err)
+		assert.True(t, ok)
+	}
+
+	// Still forbidden once the thread exists.
+	_, err = env.svc.CreateBookingConversation(ctx, env.pkg, nil, outsider)
+	assert.ErrorIs(t, err, domain.ErrForbidden)
 }

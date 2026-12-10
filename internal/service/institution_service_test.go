@@ -4,6 +4,8 @@ import (
 	"context"
 	"testing"
 
+	"ykay-virtual/internal/domain"
+	"ykay-virtual/internal/domain/identity"
 	"ykay-virtual/internal/domain/institution"
 	"ykay-virtual/internal/repository/memory"
 
@@ -80,8 +82,15 @@ func TestInstitutionService_OwnerCannotSelfRemove(t *testing.T) {
 }
 
 func TestInstitutionService_Students(t *testing.T) {
-	svc, _, instID, owner, _ := newTestInstitutionSvc()
-	student := uuid.New()
+	svc, repo, instID, owner, _ := newTestInstitutionSvc()
+	// The learner's own account is a member, so the roster link is allowed.
+	learnerUser := uuid.New()
+	profiles := memory.NewMemoryStore().Students
+	profile := &identity.StudentProfile{UserID: &learnerUser, FirstName: "Ada", LastName: "Obi"}
+	require.NoError(t, profiles.Create(context.Background(), profile))
+	svc.WithStudents(profiles)
+	require.NoError(t, repo.AddMembership(context.Background(), &institution.Membership{InstitutionID: instID, UserID: learnerUser, Role: institution.RoleStudent}))
+	student := profile.ID
 
 	v, err := svc.AddStudent(context.Background(), owner, instID, student, "LEK-2026-001")
 	require.NoError(t, err)
@@ -96,4 +105,18 @@ func TestInstitutionService_Students(t *testing.T) {
 	require.NoError(t, err)
 	students, _ = svc.ListStudents(context.Background(), owner, instID)
 	assert.Len(t, students, 0)
+}
+
+func TestInstitutionService_AdminCannotTouchOwner(t *testing.T) {
+	svc, _, instID, owner, admin := newTestInstitutionSvc()
+	ctx := context.Background()
+	require.ErrorIs(t, svc.SetMemberRole(ctx, admin, instID, owner, institution.RoleTeacher), domain.ErrForbidden)
+	require.ErrorIs(t, svc.RemoveMember(ctx, admin, instID, owner), domain.ErrForbidden)
+}
+
+func TestInstitutionService_AddStudentRejectsStrangers(t *testing.T) {
+	svc, _, instID, owner, _ := newTestInstitutionSvc()
+	// No student store / unknown profile → refused without leaking anything.
+	_, err := svc.AddStudent(context.Background(), owner, instID, uuid.New(), "")
+	require.ErrorIs(t, err, domain.ErrInvalidInput)
 }

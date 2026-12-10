@@ -115,7 +115,7 @@ func (h *PracticeExamHandler) TutorCreate(w http.ResponseWriter, r *http.Request
 	if actor == nil {
 		return
 	}
-	tutorID, err := h.authz.ResolveTutor(r.Context(), actor, "")
+	tutorID, err := h.authz.ResolveApprovedTutor(r.Context(), actor, "")
 	if err != nil {
 		WriteAppError(w, err)
 		return
@@ -123,6 +123,10 @@ func (h *PracticeExamHandler) TutorCreate(w http.ResponseWriter, r *http.Request
 	var in service.CreateExamInput
 	if err := DecodeJSON(r, &in); err != nil {
 		WriteAppError(w, err)
+		return
+	}
+	if err := h.svc.AuthorizeCohortTarget(r.Context(), tutorID, in.CohortID, actor.IsAdmin); err != nil {
+		writeExamError(w, err)
 		return
 	}
 	e, err := h.svc.CreateExam(r.Context(), tutorID, in)
@@ -182,7 +186,7 @@ func (h *PracticeExamHandler) TutorUpdate(w http.ResponseWriter, r *http.Request
 	if actor == nil {
 		return
 	}
-	tutorID, err := h.authz.ResolveTutor(r.Context(), actor, "")
+	tutorID, err := h.authz.ResolveApprovedTutor(r.Context(), actor, "")
 	if err != nil {
 		WriteAppError(w, err)
 		return
@@ -194,6 +198,10 @@ func (h *PracticeExamHandler) TutorUpdate(w http.ResponseWriter, r *http.Request
 	var in service.CreateExamInput
 	if err := DecodeJSON(r, &in); err != nil {
 		WriteAppError(w, err)
+		return
+	}
+	if err := h.svc.AuthorizeCohortTarget(r.Context(), tutorID, in.CohortID, actor.IsAdmin); err != nil {
+		writeExamError(w, err)
 		return
 	}
 	e, err := h.svc.UpdateExam(r.Context(), tutorID, examID, in)

@@ -195,5 +195,10 @@ func NewMemoryStore() *MemoryStore {
 	store.Analytics = NewAnalyticsMemory(store) // reads live from the same store
 	// Link the role store so admin user-listing can join role names (dev mode).
 	store.Users.SetRoleStore(store.Roles)
+	// Cross-store links that are plain SQL joins in Postgres: the escrow
+	// backfill (paid cohort orders without a hold) and the coupon currency
+	// check (order currency at redemption time).
+	store.Escrow.LinkStores(store.Orders, store.Cohorts)
+	store.Coupons.LinkOrders(store.Orders)
 	return store
 }

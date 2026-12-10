@@ -3,7 +3,8 @@
 import { useState } from "react";
 import { toast } from "sonner";
 
-const API_BASE = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8080/api/v1";
+import { createSupportTicket } from "@/features/leads/api";
+
 const FIELD =
   "mt-1 w-full rounded-xl border border-black/10 bg-white px-4 py-3 text-sm text-[#0F2A1A] placeholder:text-[#0F2A1A]/65 focus:border-[#D6FF57] focus:outline-none focus:ring-2 focus:ring-[#D6FF57]/30";
 
@@ -29,19 +30,20 @@ export function GmatLeadForm() {
     setBusy(true);
     setError(null);
     try {
-      await fetch(`${API_BASE}/support/tickets`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          email: form.email.trim(),
-          subject: `GMAT prep request - ${form.first_name.trim()}`,
-          message: `GMAT lead: ${form.first_name.trim()} · ${form.phone.trim()} · ${form.country}.`,
-        }),
+      // Throws on any non-2xx - success is only shown for a stored request.
+      await createSupportTicket({
+        email: form.email.trim(),
+        subject: `GMAT prep request - ${form.first_name.trim()}`,
+        message: `GMAT lead: ${form.first_name.trim()} · ${form.phone.trim()} · ${form.country}.`,
       });
       setDone(true);
       toast.success("Request received - our advisors will be in touch");
-    } catch {
-      setError("Could not submit - please use the contact page");
+    } catch (e) {
+      setError(
+        e instanceof Error && e.message
+          ? `Could not submit: ${e.message}`
+          : "Could not submit - please try again or use the contact page",
+      );
     } finally {
       setBusy(false);
     }

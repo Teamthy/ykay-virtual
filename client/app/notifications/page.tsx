@@ -1,6 +1,7 @@
 "use client";
 
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { toast } from "sonner";
 import { loginWithReturn } from "@/lib/safe-next";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
@@ -36,10 +37,14 @@ export default function NotificationsPage() {
   const markRead = useMutation({
     mutationFn: (id: string) => markNotificationRead(id),
     onSettled: () => qc.invalidateQueries({ queryKey: ["notifications"] }),
+    onError: (e) =>
+      toast.error(e instanceof Error ? e.message : "Could not mark the notification as read"),
   });
   const markAll = useMutation({
     mutationFn: () => markAllNotificationsRead(),
     onSettled: () => qc.invalidateQueries({ queryKey: ["notifications"] }),
+    onError: (e) =>
+      toast.error(e instanceof Error ? e.message : "Could not mark notifications as read"),
   });
 
   const unread = (notifs.data?.data ?? []).filter((n) => !n.is_read).length;

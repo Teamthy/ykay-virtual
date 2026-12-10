@@ -66,6 +66,11 @@ const nextConfig = {
       // Healthcare offering retired (Batch 2) — old links land on the
       // closest live offering instead of a 404.
       { source: "/healthcare", destination: "/digital-skills", permanent: true },
+      // The UTME pages no longer carry a year in the URL (the cycle year is
+      // derived from the date - lib/exam-year.ts). Old links and search
+      // results keep working.
+      { source: "/utme-2026", destination: "/utme", permanent: true },
+      { source: "/utme-2026/:path*", destination: "/utme/:path*", permanent: true },
     ];
   },
   async rewrites() {
@@ -109,6 +114,15 @@ const nextConfig = {
             ? [{ key: "X-Frame-Options", value: "DENY" }]
             : []),
           { key: "Referrer-Policy", value: "strict-origin-when-cross-origin" },
+          // The app never asks for these device capabilities itself (live
+          // classes open the meeting provider in its own tab, and the lesson
+          // iframes are not delegated camera/microphone), so deny them for
+          // this origin and every frame. If an embedded meeting room is ever
+          // meant to use camera/mic in-page, allow it here AND on the iframe.
+          {
+            key: "Permissions-Policy",
+            value: "camera=(), microphone=(), geolocation=(), usb=(), browsing-topics=()",
+          },
           {
             key: "Strict-Transport-Security",
             value: "max-age=63072000; includeSubDomains",

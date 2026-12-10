@@ -1,0 +1,130 @@
+# Dependabot — keeps the pinned toolchain/dependency versions from rotting
+# silently (Node 20 went EOL while CI and the web image were still on it).
+#
+# Policy: one weekly run per ecosystem; minor + patch updates are GROUPED into
+# a single PR per ecosystem (low noise, CI decides), while major updates come
+# as individual PRs so each breaking change is reviewed on its own.
+# Security updates are raised immediately by GitHub regardless of schedule
+# (enable "Dependabot security updates" in the repo settings).
+version: 2
+updates:
+  # ── Go API / worker / migrate ────────────────────────────────────────────
+  - package-ecosystem: gomod
+    directory: /
+    schedule:
+      interval: weekly
+      day: monday
+    open-pull-requests-limit: 5
+    labels: [dependencies, go]
+    groups:
+      go-minor-patch:
+        update-types: [minor, patch]
+
+  # ── Next.js web client ───────────────────────────────────────────────────
+  - package-ecosystem: npm
+    directory: /client
+    schedule:
+      interval: weekly
+      day: monday
+    open-pull-requests-limit: 5
+    labels: [dependencies, web]
+    groups:
+      web-minor-patch:
+        update-types: [minor, patch]
+
+  # ── Expo mobile app ──────────────────────────────────────────────────────
+  # Expo SDK upgrades move expo / react / react-native together and must be
+  # done with `npx expo install --fix`, not one package at a time — so majors
+  # (and react-native minors) for those are left to a deliberate SDK upgrade.
+  - package-ecosystem: npm
+    directory: /mobile
+    schedule:
+      interval: weekly
+      day: monday
+    open-pull-requests-limit: 5
+    labels: [dependencies, mobile]
+    groups:
+      mobile-minor-patch:
+        update-types: [minor, patch]
+        exclude-patterns: ["react-native"]
+    ignore:
+      - dependency-name: "expo"
+        update-types: ["version-update:semver-major"]
+      - dependency-name: "expo-*"
+        update-types: ["version-update:semver-major"]
+      - dependency-name: "react"
+        update-types: ["version-update:semver-major"]
+      - dependency-name: "react-dom"
+        update-types: ["version-update:semver-major"]
+      - dependency-name: "react-native"
+        update-types: ["version-update:semver-major", "version-update:semver-minor"]
+
+  # ── Repo-root tooling (package.json at the root) ─────────────────────────
+  - package-ecosystem: npm
+    directory: /
+    schedule:
+      interval: weekly
+      day: monday
+    open-pull-requests-limit: 3
+    labels: [dependencies]
+    groups:
+      root-minor-patch:
+        update-types: [minor, patch]
+
+  # ── GitHub Actions (actions/checkout, setup-go, setup-node, docker/*, …) ─
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+      day: monday
+    open-pull-requests-limit: 5
+    labels: [dependencies, ci]
+    groups:
+      actions-minor-patch:
+        update-types: [minor, patch]
+
+  # ── Docker base images ───────────────────────────────────────────────────
+  # ./Dockerfile (golang:<ver>-alpine): a Go bump here must be matched by
+  # go-version in .github/workflows/ci.yml — `make toolchain-check`
+  # (scripts/check-toolchain.sh) runs in CI and flags a mismatch on the PR.
+  - package-ecosystem: docker
+    directory: /
+    schedule:
+      interval: weekly
+      day: monday
+    labels: [dependencies, docker]
+    groups:
+      docker-minor-patch:
+        update-types: [minor, patch]
+
+  # ./client/Dockerfile (node:<major>-alpine): keep the major in step with
+  # node-version in .github/workflows/*.yml. Odd (non-LTS) Node majors are
+  # never wanted, so major bumps are done by hand.
+  - package-ecosystem: docker
+    directory: /client
+    schedule:
+      interval: weekly
+      day: monday
+    labels: [dependencies, docker]
+    groups:
+      docker-minor-patch:
+        update-types: [minor, patch]
+    ignore:
+      - dependency-name: "node"
+        update-types: ["version-update:semver-major"]
+
+  # Compose stacks (postgres/redis/prometheus/grafana/alertmanager images).
+  - package-ecosystem: docker-compose
+    directories: ["/", "/deploy/oci"]
+    schedule:
+      interval: weekly
+      day: monday
+    labels: [dependencies, docker]
+    groups:
+      compose-minor-patch:
+        update-types: [minor, patch]
+    ignore:
+      # A PostgreSQL major upgrade needs pg_upgrade / dump+restore of the
+      # data volume — never an image-tag bump.
+      - dependency-name: "postgres"
+        update-types: ["version-update:semver-major"]

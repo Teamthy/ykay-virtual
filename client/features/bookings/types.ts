@@ -51,3 +51,30 @@ export type WebhookResult = {
   reason?: string;
   payment_id?: string;
 };
+
+/**
+ * What to do with the order a booking call returned.
+ *
+ * The server answers an idempotency-key replay with the ORIGINAL order and
+ * payment_required=false - but a replayed order is not necessarily a paid
+ * one: if payment initiation failed after the order was created, the retry
+ * replays a still-PENDING order that has never been charged. Decide from the
+ * order status, never from the replay flag:
+ *
+ *   pay   - PENDING: initiate (or re-open) payment for this order
+ *   paid  - PAID: nothing to charge; point at the receipt
+ *   dead  - FAILED / CANCELLED / REFUNDED: this order can never be paid;
+ *           the caller must start a fresh booking (new idempotency key)
+ */
+export type BookingNextAction = "pay" | "paid" | "dead";
+
+export function nextActionForBooking(booking: Pick<BookingResponse, "order">): BookingNextAction {
+  switch (booking.order.status) {
+    case "PENDING":
+      return "pay";
+    case "PAID":
+      return "paid";
+    default:
+      return "dead";
+  }
+}

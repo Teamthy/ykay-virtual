@@ -1,6 +1,7 @@
 "use client";
 
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { toast } from "sonner";
 import Link from "next/link";
 import { useParams } from "next/navigation";
 import { useState } from "react";
@@ -80,6 +81,8 @@ export default function InstitutionDetailPage() {
       }),
     onSuccess: () =>
       qc.invalidateQueries({ queryKey: ["me", "institution", id] }),
+    onError: (e) =>
+      toast.error(e instanceof Error ? e.message : "Could not save your changes"),
   });
 
   const data = inst.data;
@@ -234,6 +237,8 @@ function MembersPanel({ id }: { id: string }) {
       setUserId("");
       qc.invalidateQueries({ queryKey: ["me", "institution", id, "members"] });
     },
+    onError: (e) =>
+      toast.error(e instanceof Error ? e.message : "Could not add that member"),
   });
 
   const changeRole = useMutation({
@@ -241,12 +246,16 @@ function MembersPanel({ id }: { id: string }) {
       setMemberRole(id, args.uid, args.role),
     onSuccess: () =>
       qc.invalidateQueries({ queryKey: ["me", "institution", id, "members"] }),
+    onError: (e) =>
+      toast.error(e instanceof Error ? e.message : "Could not change the member's role"),
   });
 
   const remove = useMutation({
     mutationFn: (uid: string) => removeMember(id, uid),
     onSuccess: () =>
       qc.invalidateQueries({ queryKey: ["me", "institution", id, "members"] }),
+    onError: (e) =>
+      toast.error(e instanceof Error ? e.message : "Could not remove that member"),
   });
 
   const rows = members.data ?? [];
@@ -352,12 +361,16 @@ function StudentsPanel({ id }: { id: string }) {
       setRef("");
       qc.invalidateQueries({ queryKey: ["me", "institution", id, "students"] });
     },
+    onError: (e) =>
+      toast.error(e instanceof Error ? e.message : "Could not add that student"),
   });
 
   const remove = useMutation({
     mutationFn: (sid: string) => removeStudent(id, sid),
     onSuccess: () =>
       qc.invalidateQueries({ queryKey: ["me", "institution", id, "students"] }),
+    onError: (e) =>
+      toast.error(e instanceof Error ? e.message : "Could not remove that student"),
   });
 
   const rows = students.data ?? [];
@@ -455,6 +468,8 @@ function PlusTeamsPanel({ id }: { id: string }) {
         queryKey: ["me", "institution", id, "plusteams"],
       });
     },
+    onError: (e) =>
+      toast.error(e instanceof Error ? e.message : "Could not save the seat count"),
   });
   const assign = useMutation({
     mutationFn: () => assignPlusTeamSeat(id, userId),
@@ -464,6 +479,8 @@ function PlusTeamsPanel({ id }: { id: string }) {
         queryKey: ["me", "institution", id, "plusteams"],
       });
     },
+    onError: (e) =>
+      toast.error(e instanceof Error ? e.message : "Could not assign the seat"),
   });
   const release = useMutation({
     mutationFn: (uid: string) => releasePlusTeamSeat(id, uid),
@@ -471,6 +488,8 @@ function PlusTeamsPanel({ id }: { id: string }) {
       qc.invalidateQueries({
         queryKey: ["me", "institution", id, "plusteams"],
       }),
+    onError: (e) =>
+      toast.error(e instanceof Error ? e.message : "Could not release the seat"),
   });
 
   const a = alloc.data;

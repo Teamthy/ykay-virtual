@@ -23,6 +23,8 @@
 | `REDIS_URL`       | _(from Render Redis — already wired)_                                         |
 | `METRICS_TOKEN`   | **GO-LIVE** — any long random string (e.g. 32 hex chars)                      |
 | `MIGRATE_ON_BOOT` | `true`                                                                        |
+| `BFF_SHARED_SECRET` | **GO-LIVE** — long random string (16+ chars), set to the **same value** on the API and on the web app (Vercel). Lets the API trust the visitor IP the web proxy forwards, so rate limits and login lockouts apply per visitor instead of per proxy. Without it every web visitor shares one bucket (or, worse, a forged `X-Forwarded-For` is believed). |
+| `TRUSTED_PROXY_HOPS` | Number of reverse proxies in front of the API that append to `X-Forwarded-For` (Render: `1`). The client IP is read that many entries from the right; unset keeps the legacy left-most behaviour, which a caller can forge. Not needed when `TRUST_CF_IP=true`. |
 
 ### 1.2 Payments (Paystack — the default provider)
 
@@ -119,8 +121,54 @@ redirect URIs:
 | `AI_MAX_TOKENS_PER_REQUEST`                                                                                | `1024`                                                        |
 | `AI_DAILY_BUDGET_TOKENS`                                                                                   | `200000`                                                      |
 | `OTEL_EXPORTER_OTLP_ENDPOINT`                                                                              | _(optional — tracing backend)_                                |
-| `S3_ENDPOINT` / `S3_PUBLIC_BUCKET` / `S3_PRIVATE_BUCKET` / `S3_REGION` / `S3_ACCESS_KEY` / `S3_SECRET_KEY` | _(optional — object storage; app falls back to local disk)_   |
+| `S3_ENDPOINT` / `S3_ACCESS_KEY` / `S3_SECRET_KEY`                                                          | **REQUIRED in production** — see §1.8                         |
+| `S3_PUBLIC_BUCKET` / `S3_PRIVATE_BUCKET` / `S3_QUARANTINE_BUCKET` / `S3_REGION`                            | bucket names / region (defaults exist) — see §1.8             |
+| `ALLOW_MEMORY_STORE`                                                                                       | never set in production/staging — see §1.8                    |
 | `SEED_OPERATOR_PASSWORD`                                                                                   | only for `seedusers` / `seedlms` runs (not needed at runtime) |
+
+### 1.8 Fail-closed production requirements (boot refuses without them)
+
+`config.Validate()` stops the API at boot in production (`ENVIRONMENT` =
+`production` or `prod`) unless all of these are set to real values (a value
+still containing `CHANGE_ME` is rejected):
+
+| Key                  | Why it is mandatory                                                                                                                                                                                                  |
+| -------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `S3_ENDPOINT`        | S3-compatible object storage host (Cloudflare R2, Backblaze B2, AWS S3, OCI…). Without it uploads fell back to the container's temp dir — ephemeral, per-instance, unwritable in the release image — and were lost. |
+| `S3_ACCESS_KEY`      | credentials for the endpoint above                                                                                                                                                                                   |
+| `S3_SECRET_KEY`      | credentials for the endpoint above                                                                                                                                                                                   |
+| `CBT_ATTEMPT_SECRET` | 32+ chars (`openssl rand -hex 32`). Signs timed-exam attempt tickets; unset meant a random per-boot key, so every deploy/restart invalidated in-progress papers. Keep it stable; never rotate during an exam window. |
+
+Create the buckets named by `S3_PUBLIC_BUCKET` / `S3_PRIVATE_BUCKET` /
+`S3_QUARANTINE_BUCKET` first. On Render, `render.yaml` generates
+`CBT_ATTEMPT_SECRET` (`generateValue`) and lists the `S3_*` keys as
+`sync: false` (fill them in the dashboard). The compose stacks
+(`docker-compose.prod.yml`, `deploy/oci/docker-compose.oci.yml`) refuse to
+start without them.
+
+**`ALLOW_MEMORY_STORE`** — when Postgres is unreachable at boot the API may
+fall back to a throw-away in-memory store **only** if this resolves to true.
+Default: `true` when `ENVIRONMENT` is unset/`development`/`dev`/`local`/`test`
+(so `go run ./cmd/api` works with no database), `false` for every other value
+(e.g. `staging`), where the API now exits with a clear error instead of
+silently serving from RAM and losing everything on restart. It is always
+refused in production, whatever the value.
+
+### 1.9 Self-hosted compose stack only (`docker-compose.prod.yml`)
+
+| Key                                                    | Value                                                                                                                                         |
+| ------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------- |
+| `METRICS_TOKEN`                                        | also given to the `prometheus` service, which sends it as the scrape bearer token for the API and worker                                      |
+| `BACKUP_INTERVAL_HOURS` / `BACKUP_RETENTION_DAYS`      | `24` / `14`                                                                                                                                   |
+| `BACKUP_KEEP_MIN`                                      | `7` — the newest N verified dumps are never pruned; pruning only runs after a verified successful backup                                      |
+| `ALERT_WEBHOOK_URL`                                    | generic Alertmanager webhook receiver (PagerDuty/Opsgenie/own endpoint)                                                                       |
+| `ALERT_SLACK_WEBHOOK_URL` / `ALERT_SLACK_CHANNEL`      | Slack incoming-webhook URL (+ optional channel)                                                                                               |
+| `ALERT_EMAIL_TO` / `ALERT_SMTP_SMARTHOST`              | alert e-mail recipient(s) + `host:port` (STARTTLS); `ALERT_EMAIL_FROM`, `ALERT_SMTP_USER`, `ALERT_SMTP_PASS` default to the app SMTP settings |
+
+All `ALERT_*` empty is a **safe no-op**: Alertmanager runs and shows alerts
+on `127.0.0.1:9093`, but nobody is notified (it logs a warning at start). Set
+at least one before go-live. The config is rendered from these variables by
+`deploy/alertmanager/entrypoint.sh`.
 
 ---
 
@@ -169,7 +217,9 @@ GOOGLE_REDIRECT_URL      = https://www.yourdomain.com/auth/google/callback
 
 ## 4. Minimum go-live checklist (today, in order)
 
-1. **Render**: `METRICS_TOKEN` (boot refuses production without it)
+1. **Render**: `METRICS_TOKEN` (boot refuses production without it), plus
+   `S3_ENDPOINT` / `S3_ACCESS_KEY` / `S3_SECRET_KEY` and `CBT_ATTEMPT_SECRET`
+   (§1.8 — boot refuses production without them too)
 2. **Render**: `PAYSTACK_SECRET` = `sk_live_...` (boot refuses without it)
 3. **Render**: `RESEND_API_KEY` + `EMAIL_FROM` + `EMAIL_PROVIDER=resend`
 4. **Render**: the 4 `TERMII_*`/`WHATSAPP_*` keys

@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"errors"
 	"fmt"
+	"github.com/google/uuid"
 	"log/slog"
 	"math/big"
 	"strings"
@@ -43,6 +44,10 @@ func (s *AuthService) RequestLoginCode(ctx context.Context, email string) error 
 	// PENDING accounts may receive a login code: entering it proves email
 	// ownership and activates the account (ConfirmLoginCode). Password login
 	// remains blocked until ACTIVE.
+
+	if s.loginThrottleState(codeGuardKey(identity.TokenLoginCode, user.ID)) > 0 {
+		return nil // locked after repeated wrong codes; do not leak or re-arm
+	}
 
 	code, err := generateLoginCode()
 	if err != nil {
@@ -96,8 +101,24 @@ func (s *AuthService) ConfirmLoginCode(ctx context.Context, email, code, ip, use
 		return "", nil, nil, fmt.Errorf("%w: account is not active", domain.ErrForbidden)
 	}
 
+	// A 6-digit code is only safe with a hard cap on guesses. Without one, a
+	// distributed client could walk the 10^6 space inside the 10-minute TTL
+	// and take over any account by email alone.
+	guardKey := codeGuardKey(identity.TokenLoginCode, user.ID)
+	if remain := s.loginThrottleState(guardKey); remain > 0 {
+		return "", nil, nil, fmt.Errorf("%w: too many incorrect codes - request a new code in %d minutes",
+			domain.ErrTooManyRequests, int(remain.Minutes())+1)
+	}
+
+	// Platform admins must present password + MFA. An emailed code alone is a
+	// single factor, so it can never mint an admin session.
+	if err := s.refuseFederatedAdmin(ctx, user); err != nil {
+		return "", nil, nil, err
+	}
+
 	t, err := s.tokens.FindByHash(ctx, HashToken(fmt.Sprintf("%s:%s", user.ID, code)))
 	if err != nil || t.Purpose != identity.TokenLoginCode || t.UserID != user.ID {
+		s.recordCodeFailure(ctx, guardKey, user.ID, identity.TokenLoginCode)
 		return "", nil, nil, fmt.Errorf("%w: invalid login code", domain.ErrUnauthorized)
 	}
 	if t.IsConsumed() || s.now().UTC().After(t.ExpiresAt) {
@@ -106,17 +127,12 @@ func (s *AuthService) ConfirmLoginCode(ctx context.Context, email, code, ip, use
 	if err := s.tokens.Consume(ctx, t.ID); err != nil {
 		return "", nil, nil, err
 	}
+	s.clearLoginFailures(guardKey)
 	// A successful code sign-in proves email ownership: mark the address
-	// verified and activate pending accounts (onboarding "verify email" step).
-	if user.EmailVerifiedAt == nil {
-		now := s.now().UTC()
-		user.EmailVerifiedAt = &now
-		if user.Status == identity.UserStatusPending {
-			user.Status = identity.UserStatusActive
-		}
-		if err := s.users.Update(ctx, user); err != nil {
-			return "", nil, nil, err
-		}
+	// verified and activate pending accounts (onboarding "verify email" step),
+	// discarding credentials somebody else may have planted on it.
+	if err := s.activateProvenAccount(ctx, user); err != nil {
+		return "", nil, nil, err
 	}
 	return s.startSession(ctx, user, ip, userAgent, "login_code")
 }
@@ -157,4 +173,22 @@ func generateLoginCode() (string, error) {
 		return "", err
 	}
 	return fmt.Sprintf("%0*d", loginCodeLength, n.Int64()), nil
+}
+
+// codeGuardKey namespaces the one-time-code guess counter away from the
+// password-failure counter (a mistyped code must not lock password login).
+func codeGuardKey(purpose identity.AuthTokenPurpose, userID uuid.UUID) string {
+	return "code:" + string(purpose) + ":" + userID.String()
+}
+
+// recordCodeFailure counts a wrong one-time code. On reaching the threshold
+// the outstanding code is revoked in the database (so the lock holds across
+// API instances) and further attempts are refused for the lock duration.
+func (s *AuthService) recordCodeFailure(ctx context.Context, key string, userID uuid.UUID, purpose identity.AuthTokenPurpose) {
+	s.recordLoginFailure(key, time.Now())
+	if s.loginThrottleState(key) > 0 {
+		_ = s.tokens.InvalidateAllForUser(ctx, userID, purpose)
+		_ = s.audit.LogStateChange(ctx, &userID, identity.AuditLogin, "auth_token",
+			nil, nil, map[string]any{"purpose": string(purpose), "event": "code_guess_lockout"}, nil, nil)
+	}
 }

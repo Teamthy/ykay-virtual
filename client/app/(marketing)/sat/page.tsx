@@ -1,3 +1,4 @@
+import { jsonLd as ldJson } from "@/lib/json-ld";
 import type { Metadata } from "next";
 import Link from "next/link";
 import {
@@ -51,7 +52,7 @@ export default function SatPage() {
       <script
         type="application/ld+json"
         dangerouslySetInnerHTML={{
-          __html: JSON.stringify(
+          __html: ldJson(
             courseJsonLd({
               name: "YK-Virtual SAT Preparation",
               description:
@@ -64,7 +65,7 @@ export default function SatPage() {
       />
       <script
         type="application/ld+json"
-        dangerouslySetInnerHTML={{ __html: JSON.stringify(faqJsonLd(FAQS)) }}
+        dangerouslySetInnerHTML={{ __html: ldJson(faqJsonLd(FAQS)) }}
       />
       <PageHero
         cover="/hero/entrance-exam.jpg"

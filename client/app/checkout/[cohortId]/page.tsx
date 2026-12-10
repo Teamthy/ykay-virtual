@@ -1,8 +1,10 @@
+import { jsonLd as ldJson } from "@/lib/json-ld";
 import type { Metadata } from "next";
 import { GraduationCap, BookOpen, LineChart, ShieldCheck } from "lucide-react";
 import { notFound } from "next/navigation";
 import { buildMetadata, breadcrumbJsonLd } from "@/lib/seo";
 import { getCohortSSR } from "@/features/cohorts/api/get";
+import { nullIfMissing } from "@/lib/api-error";
 import { CheckoutClient } from "@/features/bookings/components/CheckoutClient";
 
 type Props = { params: Promise<{ cohortId: string }> };
@@ -22,12 +24,9 @@ export async function generateMetadata(props: Props): Promise<Metadata> {
 
 export default async function CheckoutPage(props: Props) {
   const params = await props.params;
-  let cohort;
-  try {
-    cohort = await getCohortSSR(params.cohortId);
-  } catch {
-    notFound(); // hard 404, never a soft-404 (SEO rule)
-  }
+  // Hard 404 (never a soft-404) for a missing cohort only; an API blip
+  // rethrows so the payer sees a retryable error, not "page not found".
+  const cohort = await nullIfMissing(() => getCohortSSR(params.cohortId));
 
   if (!cohort || cohort.status !== "PUBLISHED") {
     notFound();
@@ -46,7 +45,7 @@ export default async function CheckoutPage(props: Props) {
     <main className="container-x py-12">
       <script
         type="application/ld+json"
-        dangerouslySetInnerHTML={{ __html: JSON.stringify(breadcrumb) }}
+        dangerouslySetInnerHTML={{ __html: ldJson(breadcrumb) }}
       />
       <nav aria-label="Breadcrumb" className="text-xs text-[#0F2A1A]/65 mb-4">
         <a href="/" className="hover:text-[#0F2A1A]">

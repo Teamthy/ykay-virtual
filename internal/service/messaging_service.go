@@ -78,17 +78,31 @@ func NewMessagingService(
 func (s *MessagingService) CreateBookingConversation(ctx context.Context, packageID uuid.UUID,
 	participantUserIDs []uuid.UUID, createdBy uuid.UUID) (*messaging.Conversation, error) {
 
+	pkgRow, err := s.packages.GetByID(ctx, packageID)
+	if err != nil {
+		return nil, err
+	}
+	// Participants are DERIVED from the package, never taken from the client:
+	// a client-supplied list let any user open the canonical thread for
+	// someone else's package (locking the real parties out, or reading
+	// along) and pull arbitrary users — including minors — into a chat.
+	parties, err := s.bookingParties(ctx, pkgRow, createdBy)
+	if err != nil {
+		return nil, err
+	}
 	if existing, err := s.conversations.GetByBooking(ctx, messaging.TypeBooking, packageID); err == nil {
+		// A legitimate party who was not on the thread yet (e.g. the parent,
+		// when the tutor opened it first) joins it now.
+		if ok, perr := s.conversations.IsParticipant(ctx, existing.ID, createdBy); perr == nil && !ok {
+			if aerr := s.conversations.AddParticipant(ctx, &messaging.Participant{ConversationID: existing.ID, UserID: createdBy}); aerr != nil {
+				return nil, aerr
+			}
+		}
 		return existing, nil
 	} else if !errors.Is(err, domain.ErrNotFound) {
 		return nil, err
 	}
-	if len(participantUserIDs) == 0 {
-		return nil, fmt.Errorf("%w: at least one participant required", domain.ErrInvalidInput)
-	}
-	if _, err := s.packages.GetByID(ctx, packageID); err != nil {
-		return nil, err
-	}
+	participantUserIDs = parties
 
 	conv := &messaging.Conversation{
 		Type:      messaging.TypeBooking,
@@ -108,6 +122,53 @@ func (s *MessagingService) CreateBookingConversation(ctx context.Context, packag
 		}
 	}
 	return conv, nil
+}
+
+// bookingParties resolves the users who belong in a private-package thread:
+// the tutor, the learner's own account (when they have one) and the actor —
+// who must be the tutor, the learner, or a guardian linked to the learner.
+func (s *MessagingService) bookingParties(ctx context.Context, p *booking.PrivatePackage, actor uuid.UUID) ([]uuid.UUID, error) {
+	if s.vettingReader == nil || s.students == nil {
+		return nil, fmt.Errorf("%w: booking conversations are not available", domain.ErrForbidden)
+	}
+	parties := []uuid.UUID{}
+	add := func(id uuid.UUID) {
+		if id == uuid.Nil {
+			return
+		}
+		for _, x := range parties {
+			if x == id {
+				return
+			}
+		}
+		parties = append(parties, id)
+	}
+	actorIsParty := false
+	if tp, err := s.vettingReader.GetProfileByID(ctx, p.TutorProfileID); err == nil && tp != nil {
+		add(tp.UserID)
+		actorIsParty = actorIsParty || tp.UserID == actor
+	}
+	if sp, err := s.students.FindByID(ctx, p.StudentProfileID); err == nil && sp != nil && sp.UserID != nil {
+		add(*sp.UserID)
+		actorIsParty = actorIsParty || *sp.UserID == actor
+	}
+	if !actorIsParty {
+		learners, err := s.students.ListByParentUserID(ctx, actor)
+		if err != nil {
+			return nil, err
+		}
+		for _, l := range learners {
+			if l.ID == p.StudentProfileID {
+				actorIsParty = true
+				break
+			}
+		}
+	}
+	if !actorIsParty {
+		return nil, fmt.Errorf("%w: you are not part of this booking", domain.ErrForbidden)
+	}
+	add(actor)
+	return parties, nil
 }
 
 // CreateCohortConversation — cohort-wide Q&A thread (students + tutor).

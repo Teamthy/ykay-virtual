@@ -3,6 +3,7 @@ package payment_provider
 import (
 	"crypto/hmac"
 	"crypto/sha256"
+	"crypto/sha512"
 	"encoding/hex"
 	"encoding/json"
 	"io"
@@ -12,17 +13,28 @@ import (
 	"testing"
 )
 
-// YK-012: the static `verif-hash` compare is deliberately GONE. It compared the
-// header to the secret without ever touching the payload, so one captured
-// header authenticated any body forever. This test pins that removal — if the
-// branch is ever reinstated, this fails.
-func TestFlutterwaveVerify_StaticSecretHeaderRejected(t *testing.T) {
-	p := NewFlutterwave("whsec-test")
+// M10 (supersedes YK-012): Flutterwave authenticates webhooks by echoing the
+// dashboard "Secret hash" in the `verif-hash` header — it never sends a body
+// HMAC. With the static compare removed, every genuine Flutterwave webhook
+// was rejected (400) and no Flutterwave payment could settle by webhook. The
+// compare is back: constant-time, and never against an empty secret.
+func TestFlutterwaveVerify_VerifHashMatchesConfiguredSecretHash(t *testing.T) {
+	p := NewFlutterwave("FLWSECK-api-key")
 	body := []byte(`{"event":"charge.completed"}`)
 
-	// The exact case the old implementation accepted: signature == secret.
-	if p.VerifyWebhookSignature(body, "whsec-test", "whsec-test") {
-		t.Fatal("static verif-hash compare must NOT be accepted — it does not bind to the payload")
+	if !p.VerifyWebhookSignature(body, "my-secret-hash", "my-secret-hash") {
+		t.Fatal("verif-hash equal to the configured secret hash must be accepted")
+	}
+	if p.VerifyWebhookSignature(body, "my-secret-hasH", "my-secret-hash") {
+		t.Fatal("a different verif-hash must reject")
+	}
+	if p.VerifyWebhookSignature(body, "my-secret-hash-and-more", "my-secret-hash") {
+		t.Fatal("a longer verif-hash must reject")
+	}
+	// No configured hash ⇒ nothing can authenticate (an empty header must
+	// never equal an empty secret).
+	if p.VerifyWebhookSignature(body, "", "") || p.VerifyWebhookSignature(body, "x", "") {
+		t.Fatal("empty secret must reject")
 	}
 	if p.VerifyWebhookSignature([]byte(`{}`), "wrong", "whsec-test") {
 		t.Fatal("wrong secret must reject")
@@ -181,5 +193,58 @@ func TestFlutterwaveVerifyTransaction_ReportsMajorUnits(t *testing.T) {
 	}
 	if res.Amount != 75000 {
 		t.Fatalf("flutterwave amounts are major units — no conversion: %v", res.Amount)
+	}
+}
+
+// M10: HMAC with an empty key is computable by anyone — an unconfigured
+// Paystack secret must reject every webhook, even a "correctly signed" one.
+func TestPaystackVerify_EmptySecretRejected(t *testing.T) {
+	p := NewPaystack("")
+	body := []byte(`{"event":"charge.success","data":{"reference":"R1","amount":100}}`)
+	mac := hmac.New(sha512.New, []byte(""))
+	mac.Write(body)
+	forged := hex.EncodeToString(mac.Sum(nil))
+	if p.VerifyWebhookSignature(body, forged, "") {
+		t.Fatal("empty secret must never verify")
+	}
+	if p.VerifyWebhookSignature(body, "", "real-secret") {
+		t.Fatal("empty signature must never verify")
+	}
+	// Sanity: the real thing still verifies.
+	mac = hmac.New(sha512.New, []byte("real-secret"))
+	mac.Write(body)
+	if !p.VerifyWebhookSignature(body, hex.EncodeToString(mac.Sum(nil)), "real-secret") {
+		t.Fatal("valid HMAC-SHA512 must verify")
+	}
+}
+
+// H3: the kobo amount sent to Paystack is rounded, not truncated.
+func TestPaystackInitialize_SendsRoundedKobo(t *testing.T) {
+	for _, c := range []struct {
+		amount float64
+		kobo   float64
+	}{{8192.22, 819222}, {0.29, 29}, {1.15, 115}, {19.99, 1999}} {
+		var got map[string]any
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			raw, _ := io.ReadAll(r.Body)
+			_ = json.Unmarshal(raw, &got)
+			_, _ = w.Write([]byte(`{"status":true,"data":{"authorization_url":"https://x/y"}}`))
+		}))
+		p := NewPaystack("sk_live_x")
+		p.BaseURL = srv.URL
+		if _, err := p.CreatePaymentLink(c.amount, "NGN", "REF", "a@b.c"); err != nil {
+			t.Fatalf("initialize: %v", err)
+		}
+		if got["amount"] != c.kobo {
+			t.Errorf("amount %v sent as %v kobo, want %v", c.amount, got["amount"], c.kobo)
+		}
+		got = nil
+		if err := p.Refund("REF", c.amount); err != nil {
+			t.Fatalf("refund: %v", err)
+		}
+		if got["amount"] != c.kobo {
+			t.Errorf("refund %v sent as %v kobo, want %v", c.amount, got["amount"], c.kobo)
+		}
+		srv.Close()
 	}
 }

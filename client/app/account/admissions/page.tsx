@@ -318,6 +318,8 @@ function DocumentsPanel({
         queryKey: ["me", "admissions", appId, "documents"],
       });
     },
+    onError: (e) =>
+      toast.error(e instanceof Error ? e.message : "Could not add that school"),
   });
   const remove = useMutation({
     mutationFn: (docId: string) => removeDocument(appId, docId),
@@ -325,6 +327,8 @@ function DocumentsPanel({
       qc.invalidateQueries({
         queryKey: ["me", "admissions", appId, "documents"],
       }),
+    onError: (e) =>
+      toast.error(e instanceof Error ? e.message : "Could not remove that school"),
   });
 
   return (

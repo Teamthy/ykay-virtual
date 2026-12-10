@@ -116,4 +116,16 @@ func (r *RevisionRepo) CompleteTask(ctx context.Context, taskID uuid.UUID) error
 	return nil
 }
 
+func (r *RevisionRepo) TaskPlanID(ctx context.Context, taskID uuid.UUID) (uuid.UUID, error) {
+	var id uuid.UUID
+	err := r.db.QueryRowContext(ctx, `SELECT plan_id FROM revision_plan_tasks WHERE id=$1`, taskID).Scan(&id)
+	if errors.Is(err, sql.ErrNoRows) {
+		return uuid.Nil, domain.ErrNotFound
+	}
+	if err != nil {
+		return uuid.Nil, fmt.Errorf("revision task plan: %w", err)
+	}
+	return id, nil
+}
+
 var _ revision.Repository = (*RevisionRepo)(nil)

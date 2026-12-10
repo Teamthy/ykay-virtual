@@ -6,7 +6,6 @@ import (
 
 	"ykay-virtual/internal/domain/institution"
 	"ykay-virtual/internal/domain/tutor"
-	"ykay-virtual/internal/middleware"
 	"ykay-virtual/internal/service"
 	"ykay-virtual/pkg"
 
@@ -181,10 +180,13 @@ func (h *GrowthHandler) CreateInstitution(w http.ResponseWriter, r *http.Request
 		WriteAppError(w, err)
 		return
 	}
-	var ownerID *uuid.UUID
-	if actor, ok := middleware.ActorFromContext(r.Context()); ok && actor.UserID != uuid.Nil {
-		ownerID = &actor.UserID
+	// An institution with no owner can never be managed, and anonymous
+	// creation is a free spam vector — sign-in is required.
+	actor := requireActor(w, r)
+	if actor == nil {
+		return
 	}
+	ownerID := &actor.UserID
 	inst, err := h.institutions.Create(r.Context(), service.CreateInstitutionInput{
 		Name:        req.Name,
 		Type:        institution.InstitutionType(req.Type),

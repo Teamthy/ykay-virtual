@@ -144,9 +144,9 @@ func TestRefundEscrow_PartialGatewayRefund(t *testing.T) {
 	require.Equal(t, 1, fake.count())
 	assert.Equal(t, hold.Amount, fake.refunds[0].Amount, "gateway refunds exactly the hold amount")
 
-	// Wallet credited + hold refunded.
+	// M3: refunded at the gateway ⇒ NOT also credited to the wallet.
 	w, _ := env.store.Wallets.GetByUserID(ctx, env.parent)
-	assert.Equal(t, hold.Amount, w.Balance)
+	assert.Equal(t, 0.0, w.Balance, "gateway refund must not be doubled by a wallet credit")
 	h2, _ := env.store.Escrow.GetByID(ctx, holdID)
 	assert.Equal(t, payment.EscrowRefunded, h2.Status)
 }

@@ -196,12 +196,19 @@ func (s *LearningService) CreateAssessment(ctx context.Context, in CreateAssessm
 
 // SetDiagnostic marks an assessment as a diagnostic (000068), so completing it
 // auto-authors a Plus learning plan.
-func (s *LearningService) SetDiagnostic(ctx context.Context, assessmentID uuid.UUID, diagnostic bool) error {
+//
+// actorTutorProfileID is the caller's own tutor profile (uuid.Nil when the
+// caller is an admin): only the authoring tutor or an admin may change it.
+func (s *LearningService) SetDiagnostic(ctx context.Context, assessmentID uuid.UUID, diagnostic bool, actorTutorProfileID uuid.UUID, isAdmin bool) error {
 	if s.assessments == nil {
 		return errors.New("assessment store unavailable")
 	}
-	if _, err := s.assessments.GetAssessment(ctx, assessmentID); err != nil {
+	a, err := s.assessments.GetAssessment(ctx, assessmentID)
+	if err != nil {
 		return err
+	}
+	if !isAdmin && (actorTutorProfileID == uuid.Nil || a.TutorProfileID != actorTutorProfileID) {
+		return fmt.Errorf("%w: only the tutor who authored this assessment can change it", domain.ErrForbidden)
 	}
 	return s.assessments.SetDiagnostic(ctx, assessmentID, diagnostic)
 }
@@ -399,15 +406,38 @@ func studentUserIDFallback(_ uuid.UUID) uuid.UUID {
 
 // --- Grading (tutor) ---
 
-func (s *LearningService) ListSubmissionsByAssignment(ctx context.Context, assignmentID uuid.UUID) ([]learning.GradedSubmission, error) {
+// authorizeGrader — only the tutor responsible for the assignment (its
+// cohort's or lesson's tutor, or its author) or a platform admin may read or
+// grade its submissions. Without this any signed-in user could grade their
+// own work 100% and anyone at all could read every student's answers.
+func (s *LearningService) authorizeGrader(ctx context.Context, actorUserID uuid.UUID, isAdmin bool, assignmentID uuid.UUID) error {
+	if isAdmin {
+		return nil
+	}
+	graders, err := s.grading.AssignmentGraders(ctx, assignmentID)
+	if err != nil {
+		return err
+	}
+	for _, g := range graders {
+		if g == actorUserID {
+			return nil
+		}
+	}
+	return fmt.Errorf("%w: only this class's tutor can view or grade these submissions", domain.ErrForbidden)
+}
+
+func (s *LearningService) ListSubmissionsByAssignment(ctx context.Context, actorUserID uuid.UUID, isAdmin bool, assignmentID uuid.UUID) ([]learning.GradedSubmission, error) {
 	if s.grading == nil {
 		return []learning.GradedSubmission{}, nil
+	}
+	if err := s.authorizeGrader(ctx, actorUserID, isAdmin, assignmentID); err != nil {
+		return nil, err
 	}
 	return s.grading.ListSubmissionsByAssignment(ctx, assignmentID)
 }
 
 // GradeSubmission — tutor grades with score + feedback; notifies the student.
-func (s *LearningService) GradeSubmission(ctx context.Context, tutorUserID uuid.UUID,
+func (s *LearningService) GradeSubmission(ctx context.Context, tutorUserID uuid.UUID, isAdmin bool,
 	submissionID uuid.UUID, score *float64, feedback *string) error {
 
 	if s.grading == nil {
@@ -415,6 +445,13 @@ func (s *LearningService) GradeSubmission(ctx context.Context, tutorUserID uuid.
 	}
 	if score != nil && (*score < 0 || *score > 100) {
 		return fmt.Errorf("%w: score must be 0-100", domain.ErrInvalidInput)
+	}
+	assignmentID, err := s.grading.SubmissionAssignment(ctx, submissionID)
+	if err != nil {
+		return err
+	}
+	if err := s.authorizeGrader(ctx, tutorUserID, isAdmin, assignmentID); err != nil {
+		return err
 	}
 	if err := s.grading.Grade(ctx, submissionID, score, feedback, tutorUserID); err != nil {
 		return err
@@ -427,6 +464,7 @@ func (s *LearningService) GradeSubmission(ctx context.Context, tutorUserID uuid.
 // --- Progress reports ---
 
 type CreateReportInput struct {
+	IsAdmin          bool
 	TutorUserID      uuid.UUID
 	StudentProfileID uuid.UUID
 	TutorProfileID   uuid.UUID
@@ -448,6 +486,17 @@ func (s *LearningService) CreateProgressReport(ctx context.Context, in CreateRep
 	}
 	if s.reports == nil {
 		return nil, errors.New("report store unavailable")
+	}
+	// A progress report reaches the parent as an official document, so the
+	// author must actually teach this learner.
+	if !in.IsAdmin && s.grading != nil {
+		ok, err := s.grading.TutorTeachesStudent(ctx, in.TutorProfileID, in.StudentProfileID)
+		if err != nil {
+			return nil, err
+		}
+		if !ok {
+			return nil, fmt.Errorf("%w: you can only write reports for learners you teach", domain.ErrForbidden)
+		}
 	}
 	report := &learning.ProgressReport{
 		StudentProfileID: in.StudentProfileID,

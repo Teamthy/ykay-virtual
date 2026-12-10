@@ -129,10 +129,15 @@ groups:
 
   - name: yk-virtual-data-protection
     rules:
+      # `time() - metric` returns NO series when the metric does not exist
+      # (backup never succeeded, textfile dir not mounted, node-exporter
+      # down), so on its own this alert was silent in exactly the worst case.
+      # absent() turns "no heartbeat at all" into a firing alert.
       - alert: YK-VirtualBackupStale
         expr: |
           (time() - ykv_backup_last_success_timestamp > 93600) or
-          (ykv_backup_last_success_timestamp == 0)
+          (ykv_backup_last_success_timestamp == 0) or
+          absent(ykv_backup_last_success_timestamp)
         for: 30m
         labels:
           severity: page
@@ -141,10 +146,27 @@ groups:
           description: "RPO is at risk (target ≤24h). Check the backup service logs and scripts/backup.sh output, then run the DR drill."
           runbook: "docs/DR_RUNBOOK.md#backup-failure"
 
+      # Explicit failure heartbeat from the backup service / scripts/backup.sh
+      # (ykv_backup_failure.prom): fires on the first failed run instead of
+      # waiting 26h for the staleness alert.
+      - alert: YK-VirtualBackupFailed
+        expr: |
+          ykv_backup_last_failure_timestamp
+            > on() group_left() (max(ykv_backup_last_success_timestamp) or vector(0))
+        for: 5m
+        labels:
+          severity: page
+        annotations:
+          summary: "The most recent database backup run FAILED"
+          description: "The last backup attempt failed after the last success (partial dump was discarded, nothing was pruned). Check `docker compose logs backup` / scripts/backup.sh output."
+          runbook: "docs/DR_RUNBOOK.md#backup-failure"
+
+      # absent(): a drill that has never run is overdue, not "no data".
       - alert: YK-VirtualDrillOverdue
         expr: |
           (time() - ykv_dr_drill_last_success_timestamp > 691200) or
-          (ykv_dr_drill_last_success_timestamp == 0)
+          (ykv_dr_drill_last_success_timestamp == 0) or
+          absent(ykv_dr_drill_last_success_timestamp)
         for: 1h
         labels:
           severity: ticket

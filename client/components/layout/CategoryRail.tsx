@@ -1,6 +1,7 @@
 "use client";
 
 import Link from "next/link";
+import { utmeLabel } from "@/lib/exam-year";
 import { usePathname } from "next/navigation";
 import {
   Home,
@@ -14,14 +15,17 @@ import {
 import { cn } from "@/lib/utils";
 
 // Category rail - reference-grade left navigation used on product pages
-// (Home Tutoring · UTME 2026 · GMAT Prep · Entrance Exam ·
+// (Home Tutoring · UTME · GMAT Prep · Entrance Exam ·
 // Online Classes · Digital Skills · YK-Virtual Plus, mapped to YK-Virtual pages).
 
 const CATEGORIES = [
   { label: "Home Tutoring", href: "/hometutors", icon: <Home size={16} /> },
   {
-    label: "UTME 2026 Prep",
-    href: "/utme-2026",
+    // Getter: read at render so the cycle year follows the calendar.
+    get label() {
+      return `${utmeLabel()} Prep`;
+    },
+    href: "/utme",
     icon: <FileCheck size={16} />,
   },
   { label: "GMAT Prep", href: "/gmat", icon: <GraduationCap size={16} /> },

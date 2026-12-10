@@ -53,6 +53,9 @@ type AdminService struct {
 	paymentRows    payment.PaymentRepository
 	students       identity.StudentProfileRepository
 	transfers      payment_provider.TransferProvider
+	// escrowBackfill — creates missing escrow holds for a cohort's PAID
+	// orders once it has a tutor (H1). Wired via WithEscrowBackfill.
+	escrowBackfill func(ctx context.Context, cohortID uuid.UUID) (int, error)
 	subjects       academics.SubjectRepository
 	tutorSubjects  tutor.TutorSubjectRepository
 	lmsStarter     func(ctx context.Context, cohortID, tutorProfileID uuid.UUID, cohortTitle string) error
@@ -885,10 +888,34 @@ func (s *AdminService) AssignTutorToCohortAdmin(ctx context.Context, adminID, co
 	if err := s.cohortAdmin.UpdateTutor(ctx, cohortID, &tutorProfileID); err != nil {
 		return err
 	}
+	// H1: orders paid while the cohort had no tutor have no escrow hold (there
+	// was no payee to hold for), so without this the newly assigned tutor
+	// would never be paid for them. Each missing hold is created in its own
+	// transaction and the operation is idempotent (unique index on
+	// escrow_holds.order_id); the worker's periodic sweep runs the same
+	// backfill, so a failure here is logged and repaired on the next sweep
+	// rather than failing the assignment.
+	heldBackfilled := 0
+	if s.escrowBackfill != nil {
+		n, berr := s.escrowBackfill(ctx, cohortID)
+		heldBackfilled = n
+		if berr != nil {
+			slog.Error("assign tutor: escrow hold backfill incomplete — worker sweep will retry",
+				"cohort_id", cohortID, "created", n, "error", berr)
+		}
+	}
 	s.ensureLMSStarterPack(ctx, cohortID, tutorProfileID)
 	_ = s.audit.LogStateChange(ctx, &adminID, identity.AuditUpdate, "cohort",
-		&cohortID, nil, map[string]any{"tutor_profile_id": tutorProfileID.String()}, nil, nil)
+		&cohortID, nil, map[string]any{"tutor_profile_id": tutorProfileID.String(),
+			"escrow_holds_backfilled": heldBackfilled}, nil, nil)
 	return nil
+}
+
+// WithEscrowBackfill wires the escrow-hold backfill that runs when a tutor is
+// assigned to a cohort (PaymentService.BackfillEscrowHoldsForCohort).
+func (s *AdminService) WithEscrowBackfill(fn func(ctx context.Context, cohortID uuid.UUID) (int, error)) *AdminService {
+	s.escrowBackfill = fn
+	return s
 }
 
 // ensureLMSStarterPack — every tutor attached to a cohort gets a fully
@@ -1415,10 +1442,12 @@ func (s *AdminService) PayoutViaPaystack(ctx context.Context, adminID, payoutID 
 	if err != nil {
 		return false, err
 	}
-	if p.Status != payment.PayoutPending {
-		return false, fmt.Errorf("%w: payout %s is %s (only PENDING payouts can be transferred)", domain.ErrConflict, p.ID, p.Status)
+	// FAILED payouts (transfer.failed / transfer.reversed webhook) are payable
+	// again; PROCESSING means a transfer is already in flight at the bank.
+	if p.Status != payment.PayoutPending && p.Status != payment.PayoutFailed {
+		return false, fmt.Errorf("%w: payout %s is %s (only PENDING or FAILED payouts can be transferred)", domain.ErrConflict, p.ID, p.Status)
 	}
-	if p.OTPRequired && p.TransferCode != nil {
+	if p.Status == payment.PayoutPending && p.OTPRequired && p.TransferCode != nil {
 		return true, nil // already initiated; waiting on the finalize OTP
 	}
 	if s.tutors == nil {
@@ -1458,37 +1487,88 @@ func (s *AdminService) PayoutViaPaystack(ctx context.Context, adminID, payoutID 
 		}
 	}
 
-	reason := "YK-Virtual tutor payout " + p.ID.String()
-	res, err := s.transfers.InitiateTransfer(ctx, p.Amount, p.Currency, recipientCode, p.ID.String(), reason)
+	// M4 — claim first, then move money. BeginTransferAttempt is an atomic
+	// PENDING|FAILED → PROCESSING compare-and-set, so a double click or a
+	// concurrent worker/admin cannot start a second transfer for the same
+	// payout. The attempt number yields the provider reference: the bare
+	// payout id for the first attempt (unchanged), "<id>-rN" for a retry
+	// after a FAILED attempt (Paystack rejects a reference it has seen).
+	attempt, claimed, err := s.payouts.BeginTransferAttempt(ctx, p.ID)
 	if err != nil {
+		return false, err
+	}
+	if !claimed {
+		return false, fmt.Errorf("%w: payout %s is already being transferred", domain.ErrConflict, p.ID)
+	}
+	processing := []payment.PayoutStatus{payment.PayoutProcessing}
+	reference := p.TransferReference(attempt)
+
+	reason := "YK-Virtual tutor payout " + p.ID.String()
+	res, err := s.transfers.InitiateTransfer(ctx, p.Amount, p.Currency, recipientCode, reference, reason)
+	if err != nil {
+		// Outcome unknown or rejected before any money moved: release the
+		// claim. A resubmission reuses the SAME reference (the attempt
+		// counter only advances after a FAILED attempt), so Paystack's
+		// reference idempotency prevents a double transfer.
+		_, _ = s.payouts.TransitionStatus(ctx, p.ID, processing, payment.PayoutPending, nil, nil, nil)
 		return false, err
 	}
 	switch res.Status {
 	case payment_provider.TransferSuccess:
 		now := time.Now().UTC()
-		if err := s.payouts.UpdateStatus(ctx, p.ID, payment.PayoutPaid, &res.TransferCode, &now); err != nil {
+		done, err := s.payouts.TransitionStatus(ctx, p.ID, processing, payment.PayoutPaid, &res.TransferCode, &now, nil)
+		if err != nil {
 			return false, err
 		}
+		if !done {
+			// The transfer webhook already recorded the outcome — nothing to do.
+			return false, nil
+		}
 		_ = s.audit.LogStateChange(ctx, &adminID, identity.AuditPayout, "payout",
-			&p.ID, map[string]any{"status": payment.PayoutPending}, map[string]any{
+			&p.ID, map[string]any{"status": p.Status}, map[string]any{
 				"status": payment.PayoutPaid, "amount": p.Amount, "currency": p.Currency,
-				"provider": "PAYSTACK", "transfer_code": res.TransferCode,
+				"provider": "PAYSTACK", "transfer_code": res.TransferCode, "reference": reference,
 			}, nil, nil)
 		return false, nil
 	case payment_provider.TransferOTP:
+		// Record the OTP state BEFORE handing the payout back to PENDING
+		// (CompletePaystackTransfer expects PENDING + otp_required), so it is
+		// never claimable for a second transfer in between.
 		if err := s.payouts.SetTransferMeta(ctx, p.ID, &res.TransferCode, true); err != nil {
 			return false, err
 		}
+		if _, err := s.payouts.TransitionStatus(ctx, p.ID, processing, payment.PayoutPending, nil, nil, nil); err != nil {
+			return false, err
+		}
 		_ = s.audit.LogStateChange(ctx, &adminID, identity.AuditPayout, "payout",
-			&p.ID, nil, map[string]any{"transfer_initiated": res.TransferCode, "otp_required": true}, nil, nil)
+			&p.ID, nil, map[string]any{"transfer_initiated": res.TransferCode, "otp_required": true, "reference": reference}, nil, nil)
 		return true, nil
 	case payment_provider.TransferPending:
+		// The bank is still processing. The payout STAYS PROCESSING (it used
+		// to remain PENDING forever with only a transfer code stored, and
+		// could be paid a second time by another route). The provider's
+		// transfer.success / transfer.failed / transfer.reversed webhook
+		// settles it (PaymentService.processTransferWebhook).
 		if err := s.payouts.SetTransferMeta(ctx, p.ID, &res.TransferCode, false); err != nil {
 			return false, err
 		}
+		_ = s.audit.LogStateChange(ctx, &adminID, identity.AuditPayout, "payout",
+			&p.ID, map[string]any{"status": p.Status}, map[string]any{
+				"status": payment.PayoutProcessing, "provider": "PAYSTACK",
+				"transfer_code": res.TransferCode, "reference": reference, "awaiting": "transfer_webhook",
+			}, nil, nil)
 		return false, nil
 	default:
-		return false, fmt.Errorf("paystack transfer %s: %s", p.ID, res.Message)
+		msg := strings.TrimSpace(res.Message)
+		if msg == "" {
+			msg = "transfer failed"
+		}
+		_, _ = s.payouts.TransitionStatus(ctx, p.ID, processing, payment.PayoutFailed, nil, nil, &msg)
+		_ = s.audit.LogStateChange(ctx, &adminID, identity.AuditPayout, "payout",
+			&p.ID, map[string]any{"status": p.Status}, map[string]any{
+				"status": payment.PayoutFailed, "provider": "PAYSTACK", "reason": msg, "reference": reference,
+			}, nil, nil)
+		return false, fmt.Errorf("paystack transfer %s: %s", p.ID, msg)
 	}
 }
 
@@ -1621,18 +1701,25 @@ func (s *AdminService) UpsertTutorAdmin(ctx context.Context, adminID uuid.UUID, 
 		if role, rerr := s.roles.FindByName(ctx, "TUTOR"); rerr == nil {
 			_ = s.roles.AssignToUser(ctx, user.ID, role.ID)
 		}
-	} else if strings.TrimSpace(in.Password) != "" {
-		// Password reset for an existing tutor account.
-		if perr := ops.ValidatePassword(in.Password); perr != nil {
-			return nil, fmt.Errorf("%w: %v", domain.ErrInvalidInput, perr)
+	} else {
+		// Existing account. This route is open to ACADEMIC_ADMIN, so it must
+		// never act as an account-management backdoor:
+		//   - it never changes an existing account's password (it used to,
+		//     for ANY email — including a SUPER_ADMIN's — without revoking
+		//     sessions or auditing the change). The user resets their own
+		//     password through the emailed reset link;
+		//   - it never attaches a public tutor profile to a platform admin.
+		if strings.TrimSpace(in.Password) != "" {
+			return nil, fmt.Errorf("%w: this email already has an account - its password cannot be changed here; ask the user to use \"Forgot password\"", domain.ErrConflict)
 		}
-		hash, herr := bcrypt.GenerateFromPassword([]byte(in.Password), 12)
-		if herr != nil {
-			return nil, herr
+		roleList, rerr := s.roles.RolesForUser(ctx, user.ID)
+		if rerr != nil {
+			return nil, rerr
 		}
-		user.PasswordHash = string(hash)
-		if err := s.users.Update(ctx, user); err != nil {
-			return nil, err
+		for _, r := range roleList {
+			if r.Name == "SUPER_ADMIN" || r.Name == "ACADEMIC_ADMIN" {
+				return nil, fmt.Errorf("%w: administrator accounts cannot be turned into tutor profiles", domain.ErrForbidden)
+			}
 		}
 	}
 

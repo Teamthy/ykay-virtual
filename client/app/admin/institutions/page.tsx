@@ -1,6 +1,7 @@
 "use client";
 
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { toast } from "sonner";
 import { useState } from "react";
 import {
   adminSetInstitutionStatus,
@@ -151,16 +152,22 @@ function ManageInstitutionModal({ inst, onClose }: { inst: Institution; onClose:
       invalidate();
       onClose();
     },
+    onError: (e) =>
+      toast.error(e instanceof Error ? e.message : "Could not update the institution"),
   });
 
   const setActive = useMutation({
     mutationFn: (active: boolean) => adminSetInstitutionStatus(id, { active }),
     onSuccess: invalidate,
+    onError: (e) =>
+      toast.error(e instanceof Error ? e.message : "Could not change the institution status"),
   });
 
   const setVerified = useMutation({
     mutationFn: (verified: boolean) => adminSetInstitutionStatus(id, { verified }),
     onSuccess: invalidate,
+    onError: (e) =>
+      toast.error(e instanceof Error ? e.message : "Could not change the verification status"),
   });
 
   return (

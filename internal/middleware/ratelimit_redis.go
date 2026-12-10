@@ -18,13 +18,18 @@ type RedisRateLimiter struct {
 	limit  int
 	window time.Duration
 	prefix string
+	// fallback enforces the same limit in-process while Redis is failing, so
+	// a Redis outage degrades to per-instance limiting instead of NO limiting
+	// (the auth limiter is a brute-force control; it must not fail open).
+	fallback *RateLimiter
 }
 
 func NewRedisRateLimiter(client *redis.Client, limit int, window time.Duration, prefix string) *RedisRateLimiter {
 	if prefix == "" {
 		prefix = "rl"
 	}
-	return &RedisRateLimiter{client: client, limit: limit, window: window, prefix: prefix}
+	return &RedisRateLimiter{client: client, limit: limit, window: window, prefix: prefix,
+		fallback: NewRateLimiter(limit, window)}
 }
 
 func (rl *RedisRateLimiter) key(ip string) string { return rl.prefix + ":" + ip }
@@ -39,9 +44,8 @@ func (rl *RedisRateLimiter) Middleware(next http.Handler) http.Handler {
 		key := rl.key(ip)
 		n, err := rl.client.Incr(r.Context(), key).Result()
 		if err != nil {
-			// Redis hiccup: fail open to keep the site up (the API still
-			// logs; ops alerting watches the error budget).
-			next.ServeHTTP(w, r)
+			// Redis hiccup: keep serving, but keep limiting — in-process.
+			rl.fallback.Middleware(next).ServeHTTP(w, r)
 			return
 		}
 		if n == 1 {

@@ -1,4 +1,5 @@
 import Link from "next/link";
+import { utmeLabel } from "@/lib/exam-year";
 import { AnimatedText } from "@/components/ui/animated-text";
 import {
   Home,
@@ -29,9 +30,12 @@ const SERVICES = [
   },
   {
     icon: <GraduationCap size={20} />,
-    label: "UTME 2026",
+    // Getter: read at render so the cycle year follows the calendar.
+    get label() {
+      return utmeLabel();
+    },
     desc: "Live class, recordings and CBT-style mocks",
-    href: "/utme-2026",
+    href: "/utme",
     photo: "/hero/utme.jpg",
   },
   {

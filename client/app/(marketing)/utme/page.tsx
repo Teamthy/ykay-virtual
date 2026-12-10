@@ -1,6 +1,8 @@
+import { jsonLd as ldJson } from "@/lib/json-ld";
 import type { Metadata } from "next";
 import Link from "next/link";
 import { buildMetadata, breadcrumbJsonLd, courseJsonLd } from "@/lib/seo";
+import { jambLabel, utmeLabel } from "@/lib/exam-year";
 import { UtmeCallbackForm } from "@/features/programmes/components/UtmeCallbackForm";
 import { SuccessChampions } from "@/components/home/SuccessChampions";
 import { GuaranteeBand } from "@/components/home/GuaranteeBand";
@@ -19,12 +21,16 @@ import {
 
 export const revalidate = 600;
 
-export const metadata: Metadata = buildMetadata({
-  title: "UTME 2026 prep - live class, mocks, reports | YK-Virtual",
-  description:
-    "JAMB/UTME prep on virtual.ykaycollege.com: live lessons, recordings, timed mocks and parent notes. Same login on mobile. No score guarantee.",
-  path: "/utme-2026",
-});
+// The cycle year is derived from the date (lib/exam-year) and re-evaluated on
+// every ISR revalidation, so this page rolls to the next UTME on its own.
+export function generateMetadata(): Metadata {
+  return buildMetadata({
+    title: `${utmeLabel()} prep - live class, mocks, reports | YK-Virtual`,
+    description:
+      "JAMB/UTME prep on virtual.ykaycollege.com: live lessons, recordings, timed mocks and parent notes. Same login on mobile. No score guarantee.",
+    path: "/utme",
+  });
+}
 
 const INCLUDED = [
   {
@@ -76,23 +82,24 @@ const PACKAGES = [
 
 const SUBJECTS = ["Use of English", "Mathematics", "Physics", "Chemistry", "Biology"];
 
-export default function Utme2026Page() {
+export default function UtmePage() {
+  const utme = utmeLabel();
   const breadcrumb = breadcrumbJsonLd([
     { name: "Home", item: "https://virtual.ykaycollege.com/" },
-    { name: "UTME 2026 Prep", item: "https://virtual.ykaycollege.com/utme-2026" },
+    { name: `${utme} Prep`, item: "https://virtual.ykaycollege.com/utme" },
   ]);
   const course = courseJsonLd({
-    name: "YK-Virtual JAMB 2026 Preparation Programme",
+    name: `YK-Virtual ${jambLabel()} Preparation Programme`,
     description:
       "UTME prep on virtual.ykaycollege.com: live lessons, recordings, timed mocks and parent notes. No score guarantee.",
     provider: "YK-Virtual",
-    url: "https://virtual.ykaycollege.com/utme-2026",
+    url: "https://virtual.ykaycollege.com/utme",
   });
 
   return (
     <main className="bg-[#F9F6ED]">
-      <script type="application/ld+json" dangerouslySetInnerHTML={{ __html: JSON.stringify(breadcrumb) }} />
-      <script type="application/ld+json" dangerouslySetInnerHTML={{ __html: JSON.stringify(course) }} />
+      <script type="application/ld+json" dangerouslySetInnerHTML={{ __html: ldJson(breadcrumb) }} />
+      <script type="application/ld+json" dangerouslySetInnerHTML={{ __html: ldJson(course) }} />
 
       {/* Full-bleed forest hero. Keep the photo behind a dark scrim so the
           heading stays readable at every viewport width. */}
@@ -108,7 +115,7 @@ export default function Utme2026Page() {
             <nav aria-label="Breadcrumb" className="mb-9 flex flex-wrap gap-2 text-[11px] font-bold uppercase tracking-wide text-white/65">
               <Link href="/" className="text-white/65 hover:text-[#D6FF57]">Home</Link>
               <span aria-hidden="true">/</span>
-              <span className="text-[#D6FF57]">UTME 2026 prep</span>
+              <span className="text-[#D6FF57]">{utme} prep</span>
             </nav>
             <p className="inline-flex items-center gap-2 rounded-full border border-white/20 bg-white/10 px-4 py-2 text-[11px] font-bold uppercase tracking-[0.18em] text-[#D6FF57]">
               <span className="size-2 rounded-full bg-[#D6FF57]" /> Your prep, with a plan
@@ -117,7 +124,7 @@ export default function Utme2026Page() {
               Prepare for <span className="text-[#D6FF57]">what&apos;s next.</span>
             </h1>
             <p className="mt-6 max-w-[56ch] text-[15px] leading-[1.7] text-white/80 lg:text-[17px]">
-              The UTME 2026 prep pathway brings live tutoring, recordings, topic practice and timed CBT mocks together in one place. Ask about current availability before you pay.
+              The {utme} prep pathway brings live tutoring, recordings, topic practice and timed CBT mocks together in one place. Ask about current availability before you pay.
             </p>
             <div className="mt-8 flex flex-wrap gap-3">
               <Link href="#callback" className="inline-flex items-center gap-2 rounded-full bg-[#D6FF57] px-6 py-3 text-[13px] font-bold text-[#0F2A1A] hover:bg-[#C8F030]">
@@ -231,9 +238,9 @@ export default function Utme2026Page() {
             <div>
               <p className="text-[11px] font-bold uppercase tracking-[0.2em] text-[#0F2A1A]/65">04 / Find your fit</p>
               <h2 className="mt-3 font-display text-[clamp(2rem,4vw,3.7rem)] uppercase text-[#0F2A1A]">Choose your prep package.</h2>
-              <p className="mt-2 max-w-[55ch] text-[14px] text-[#0F2A1A]/70">Indicative 2026 prices. Confirm the current timetable, availability and fee with an advisor before paying.</p>
+              <p className="mt-2 max-w-[55ch] text-[14px] text-[#0F2A1A]/70">Indicative prices. Confirm the current timetable, availability and fee with an advisor before paying.</p>
             </div>
-            <Link href="/utme-2026/pricing" className="inline-flex items-center gap-2 text-[13px] font-bold text-[#0F2A1A] hover:underline">Full pricing details <ArrowRight size={14} /></Link>
+            <Link href="/utme/pricing" className="inline-flex items-center gap-2 text-[13px] font-bold text-[#0F2A1A] hover:underline">Full pricing details <ArrowRight size={14} /></Link>
           </div>
           <div className="mt-9 grid gap-5 lg:grid-cols-2">
             {PACKAGES.map((pkg) => (
@@ -253,7 +260,7 @@ export default function Utme2026Page() {
               </article>
             ))}
           </div>
-          <p className="mt-7 text-center text-[13px] text-[#0F2A1A]/70">Still have questions? <Link href="/utme-2026/faq" className="font-bold text-[#0F2A1A] underline underline-offset-2">Read the UTME FAQs</Link></p>
+          <p className="mt-7 text-center text-[13px] text-[#0F2A1A]/70">Still have questions? <Link href="/utme/faq" className="font-bold text-[#0F2A1A] underline underline-offset-2">Read the UTME FAQs</Link></p>
         </div>
       </section>
 

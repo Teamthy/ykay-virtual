@@ -97,9 +97,9 @@ export function LessonNotesPanel({
         </button>
       </div>
 
-      {notes === null && <p className="text-sm text-[#0F2A1A]/60">Loading notes…</p>}
+      {notes === null && <p className="text-sm text-[#0F2A1A]/70">Loading notes…</p>}
       {notes && notes.length === 0 && (
-        <p className="text-sm text-[#0F2A1A]/60">No notes or bookmarks yet.</p>
+        <p className="text-sm text-[#0F2A1A]/70">No notes or bookmarks yet.</p>
       )}
       {notes && notes.length > 0 && (
         <ul className="space-y-1.5">
@@ -114,7 +114,7 @@ export function LessonNotesPanel({
                   <span className="rounded-full bg-[#D6FF57] px-2 py-0.5 text-[#0F2A1A]">
                     {fmtTimestamp(n.timestamp_sec)}
                   </span>
-                  <span className="text-[#0F2A1A]/50">{n.role}</span>
+                  <span className="text-[#0F2A1A]/70">{n.role}</span>
                 </div>
                 {n.text && <p className="mt-1 text-sm text-[#0F2A1A]">{n.text}</p>}
               </div>
@@ -123,7 +123,7 @@ export function LessonNotesPanel({
                   onClick={() => remove(n.id)}
                   disabled={busy}
                   title="Delete my note"
-                  className="text-[#0F2A1A]/40 hover:text-[#0F2A1A] disabled:opacity-40"
+                  className="text-[#0F2A1A]/70 hover:text-[#0F2A1A] disabled:opacity-40"
                 >
                   <Trash2 className="h-4 w-4" aria-hidden />
                 </button>

@@ -85,8 +85,15 @@ func TestUpsertTutorAdmin_ValidationAndIdempotency(t *testing.T) {
 	})
 	require.NoError(t, err)
 
-	second, err := svc.UpsertTutorAdmin(ctx, admin, AdminUpsertTutorInput{
+	// An existing account's password can never be overwritten through this
+	// route (it was an account-takeover primitive for ACADEMIC_ADMIN).
+	_, err = svc.UpsertTutorAdmin(ctx, admin, AdminUpsertTutorInput{
 		Email: "t2@test.com", Password: "NewPass99", DisplayName: "Updated Name",
+	})
+	assert.ErrorIs(t, err, domain.ErrConflict)
+
+	second, err := svc.UpsertTutorAdmin(ctx, admin, AdminUpsertTutorInput{
+		Email: "t2@test.com", DisplayName: "Updated Name",
 		YearsExperience: 7,
 	})
 	require.NoError(t, err)

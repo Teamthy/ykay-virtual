@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"ykay-virtual/internal/domain"
@@ -312,6 +313,42 @@ func (r *EscrowHoldRepo) ListByTutorProfileID(ctx context.Context, tutorProfileI
 	return out, rows.Err()
 }
 
+// ListPaidOrderIDsMissingHold — PAID orders holding a COHORT seat whose
+// cohort now has a tutor but which have no escrow hold (H1: the hold was
+// skipped at settlement because the cohort had no tutor yet). Ordered oldest
+// first so a bounded sweep always makes progress.
+func (r *EscrowHoldRepo) ListPaidOrderIDsMissingHold(ctx context.Context, cohortID *uuid.UUID, limit int) ([]uuid.UUID, error) {
+	if limit < 1 {
+		limit = 200
+	}
+	rows, err := r.db.QueryContext(ctx, `
+		SELECT o.id
+		FROM orders o
+		WHERE o.status = 'PAID'
+		  AND EXISTS (
+		      SELECT 1 FROM order_items i
+		      JOIN cohorts c ON c.id = i.reference_id
+		      WHERE i.order_id = o.id AND i.item_type = 'COHORT'
+		        AND c.tutor_profile_id IS NOT NULL
+		        AND ($1::uuid IS NULL OR c.id = $1::uuid))
+		  AND NOT EXISTS (SELECT 1 FROM escrow_holds h WHERE h.order_id = o.id)
+		ORDER BY o.created_at, o.id
+		LIMIT $2`, uuidArgOrNil(cohortID), limit)
+	if err != nil {
+		return nil, fmt.Errorf("list paid orders missing escrow hold: %w", err)
+	}
+	defer rows.Close()
+	out := []uuid.UUID{}
+	for rows.Next() {
+		var id uuid.UUID
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		out = append(out, id)
+	}
+	return out, rows.Err()
+}
+
 var _ payment.EscrowHoldRepository = (*EscrowHoldRepo)(nil)
 
 // --- Payouts ---
@@ -338,10 +375,11 @@ func (r *PayoutRepo) GetByID(ctx context.Context, id uuid.UUID) (*payment.Payout
 	var provider, providerRef sql.NullString
 	var processedAt sql.NullTime
 	err := r.db.QueryRowContext(ctx, `
-		SELECT id, tutor_profile_id, escrow_hold_id, amount, currency, status, provider, provider_reference, processed_at, created_at, updated_at, transfer_code, otp_required
+		SELECT id, tutor_profile_id, escrow_hold_id, amount, currency, status, provider, provider_reference, processed_at, created_at, updated_at, transfer_code, otp_required, failure_reason, transfer_attempts
 		FROM payouts WHERE id = $1`, id).
 		Scan(&p.ID, &p.TutorProfileID, &p.EscrowHoldID, &p.Amount, &p.Currency, &p.Status,
-			&provider, &providerRef, &processedAt, &p.CreatedAt, &p.UpdatedAt, &p.TransferCode, &p.OTPRequired)
+			&provider, &providerRef, &processedAt, &p.CreatedAt, &p.UpdatedAt, &p.TransferCode, &p.OTPRequired,
+			&p.FailureReason, &p.TransferAttempts)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, domain.ErrNotFound
@@ -391,7 +429,7 @@ func (r *PayoutRepo) ListByStatus(ctx context.Context, status payment.PayoutStat
 	if limit < 1 {
 		limit = 200
 	}
-	cols := `id, tutor_profile_id, escrow_hold_id, amount, currency, status, provider, provider_reference, processed_at, created_at, updated_at, transfer_code, otp_required`
+	cols := `id, tutor_profile_id, escrow_hold_id, amount, currency, status, provider, provider_reference, processed_at, created_at, updated_at, transfer_code, otp_required, failure_reason, transfer_attempts`
 	var rows *sql.Rows
 	var err error
 	if status == "" {
@@ -411,7 +449,7 @@ func (r *PayoutRepo) ListByStatus(ctx context.Context, status payment.PayoutStat
 		var processedAt sql.NullTime
 		if err := rows.Scan(&p.ID, &p.TutorProfileID, &p.EscrowHoldID, &p.Amount, &p.Currency,
 			&p.Status, &provider, &providerRef, &processedAt, &p.CreatedAt, &p.UpdatedAt,
-			&p.TransferCode, &p.OTPRequired); err != nil {
+			&p.TransferCode, &p.OTPRequired, &p.FailureReason, &p.TransferAttempts); err != nil {
 			return nil, err
 		}
 		if provider.Valid {
@@ -480,6 +518,77 @@ func (r *PayoutRepo) ListByTutorProfileID(ctx context.Context, tutorProfileID uu
 		out = append(out, p)
 	}
 	return out, rows.Err()
+}
+
+// TransitionStatus — compare-and-set status change (M4). The WHERE clause
+// carries the expected current status(es), so exactly one of several
+// concurrent actors (two workers, an admin click, a provider webhook) wins;
+// everyone else gets false and must not move money or record a result.
+func (r *PayoutRepo) TransitionStatus(ctx context.Context, id uuid.UUID, from []payment.PayoutStatus, to payment.PayoutStatus,
+	providerRef *string, processedAt *time.Time, failureReason *string) (bool, error) {
+	if len(from) == 0 {
+		return false, fmt.Errorf("transition payout: no source status given")
+	}
+	fromCSV := make([]string, 0, len(from))
+	for _, f := range from {
+		fromCSV = append(fromCSV, string(f))
+	}
+	res, err := r.db.ExecContext(ctx, `
+		UPDATE payouts SET status = $2::payout_status,
+			provider_reference = COALESCE($3, provider_reference),
+			processed_at = COALESCE($4, processed_at),
+			failure_reason = $5,
+			updated_at = NOW()
+		WHERE id = $1 AND status::text = ANY(string_to_array($6, ','))`,
+		id, string(to), providerRef, processedAt, failureReason, strings.Join(fromCSV, ","))
+	if err != nil {
+		return false, fmt.Errorf("transition payout status: %w", err)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return false, fmt.Errorf("transition payout rows: %w", err)
+	}
+	return n > 0, nil
+}
+
+// BeginTransferAttempt — claims a PENDING/FAILED payout for a bank transfer
+// in one atomic statement (the row lock + status predicate make a double
+// click / second worker lose). A payout waiting on a finalize OTP is not
+// claimable. The attempt counter only advances on the first attempt and on a
+// retry after FAILED, so re-submitting an attempt whose outcome is unknown
+// reuses the same provider reference (idempotent at the provider).
+func (r *PayoutRepo) BeginTransferAttempt(ctx context.Context, id uuid.UUID) (int, bool, error) {
+	var attempt int
+	err := r.db.QueryRowContext(ctx, `
+		UPDATE payouts SET
+			transfer_attempts = transfer_attempts +
+				CASE WHEN status = 'FAILED' OR transfer_attempts = 0 THEN 1 ELSE 0 END,
+			status = 'PROCESSING', transfer_code = NULL, otp_required = FALSE,
+			failure_reason = NULL, updated_at = NOW()
+		WHERE id = $1 AND status IN ('PENDING','FAILED')
+		  AND NOT (otp_required AND transfer_code IS NOT NULL)
+		RETURNING transfer_attempts`, id).Scan(&attempt)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return 0, false, nil
+		}
+		return 0, false, fmt.Errorf("begin payout transfer attempt: %w", err)
+	}
+	return attempt, true, nil
+}
+
+// GetByTransferCode — payout lookup for transfer webhooks.
+func (r *PayoutRepo) GetByTransferCode(ctx context.Context, transferCode string) (*payment.Payout, error) {
+	var id uuid.UUID
+	err := r.db.QueryRowContext(ctx,
+		`SELECT id FROM payouts WHERE transfer_code = $1 ORDER BY updated_at DESC LIMIT 1`, transferCode).Scan(&id)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, domain.ErrNotFound
+		}
+		return nil, err
+	}
+	return r.GetByID(ctx, id)
 }
 
 var _ payment.PayoutRepository = (*PayoutRepo)(nil)

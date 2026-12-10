@@ -10,6 +10,7 @@ import { Stepper } from "@/components/ui/stepper";
 import { listLearners } from "@/features/onboarding/api";
 import { listSubjects } from "@/features/subjects/api/list";
 import { createPrivateTuitionRequest } from "@/features/tuition/api";
+import { createSupportTicket } from "@/features/leads/api";
 
 const FLOAT_INPUT =
   "peer p-3 block w-full bg-white border border-black/10 rounded-lg text-sm text-[#0F2A1A] " +
@@ -166,36 +167,30 @@ export function PrivateTuitionWizard() {
       }
 
       // Otherwise fall back to a support ticket (anonymous / no linked learner).
-      const res = await fetch(
-        `${process.env.NEXT_PUBLIC_API_URL || "http://localhost:8080/api/v1"}/support/tickets`,
-        {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            email: user?.email ?? form.email,
-            subject: `Private tuition request - ${form.subject} (${form.level})`,
-            message: [
-              `Learner: ${form.learnerName}`,
-              `Level: ${form.level}`,
-              `Subject: ${form.subject}`,
-              `Goals: ${form.goals}`,
-              `Preferred: ${form.days} · ${form.time} · ${form.timezone}`,
-              `Tutor preference: ${form.tutorPreference}`,
-              `Contact: ${form.email} ${form.phone ? "/ " + form.phone : ""}`,
-            ].join("\n"),
-          }),
-        },
-      );
-      if (!res.ok) throw new Error("request failed");
+      await createSupportTicket({
+        email: user?.email ?? form.email,
+        subject: `Private tuition request - ${form.subject} (${form.level})`,
+        message: [
+          `Learner: ${form.learnerName}`,
+          `Level: ${form.level}`,
+          `Subject: ${form.subject}`,
+          `Goals: ${form.goals}`,
+          `Preferred: ${form.days} · ${form.time} · ${form.timezone}`,
+          `Tutor preference: ${form.tutorPreference}`,
+          `Contact: ${form.email} ${form.phone ? "/ " + form.phone : ""}`,
+        ].join("\n"),
+      });
       setDone(true);
       toast.success("Request received", {
         description:
           "Our advisors will match you with a vetted tutor within 24 hours.",
       });
-    } catch {
+    } catch (e) {
       toast.error("Could not send request", {
         description:
-          "Please try again or email us directly from the contact page.",
+          e instanceof Error && e.message
+            ? e.message
+            : "Please try again or email us directly from the contact page.",
       });
     } finally {
       setSubmitting(false);

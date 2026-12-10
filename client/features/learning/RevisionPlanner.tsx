@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
+import { localDateInputValue } from "@/lib/format";
 import { CalendarRange, Check, RefreshCw } from "lucide-react";
 import {
   completeTask,
@@ -19,8 +20,9 @@ const PRIORITY_CLASS: Record<number, string> = {
   3: "bg-white text-[#0F2A1A]/70 border border-black/10",
 };
 
+// Local calendar day (the date picker's own notion of "today"), not UTC.
 function iso(d: Date): string {
-  return d.toISOString().slice(0, 10);
+  return localDateInputValue(d);
 }
 
 /**
@@ -170,11 +172,11 @@ export function RevisionPlanner() {
                   <span className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${PRIORITY_CLASS[t.priority]}`}>
                     {PRIORITY_LABEL[t.priority]}
                   </span>
-                  <span className={`truncate text-sm ${t.status === "DONE" ? "text-[#0F2A1A]/40 line-through" : "text-[#0F2A1A]"}`}>
+                  <span className={`truncate text-sm ${t.status === "DONE" ? "text-[#0F2A1A]/60 line-through" : "text-[#0F2A1A]"}`}>
                     {t.topic}
                   </span>
                   {t.source === "rebalanced" && (
-                    <span className="text-[10px] text-[#0F2A1A]/40">rebalanced</span>
+                    <span className="text-[10px] text-[#0F2A1A]/70">rebalanced</span>
                   )}
                 </div>
                 {t.status === "PENDING" ? (
@@ -186,7 +188,7 @@ export function RevisionPlanner() {
                     <Check className="h-3 w-3" aria-hidden /> Done
                   </button>
                 ) : (
-                  <span className="text-[10px] font-semibold text-[#0F2A1A]/50">Done</span>
+                  <span className="text-[10px] font-semibold text-[#0F2A1A]/70">Done</span>
                 )}
               </li>
             ))}
@@ -195,13 +197,13 @@ export function RevisionPlanner() {
       )}
 
       {plans && plans.length === 0 && (
-        <p className="text-sm text-[#0F2A1A]/60">
+        <p className="text-sm text-[#0F2A1A]/70">
           No revision plan yet. Build one and we&rsquo;ll schedule your weaker
           topics from your own practice history — no guesses about the exam.
         </p>
       )}
       {active && tasks.length === 0 && (
-        <p className="text-sm text-[#0F2A1A]/60">
+        <p className="text-sm text-[#0F2A1A]/70">
           This plan has no scheduled topics yet. Complete a CBT or past-paper set
           so we can focus your revision on what needs work.
         </p>

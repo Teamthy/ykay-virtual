@@ -41,6 +41,12 @@ func TestValidate_ProductionFailFast(t *testing.T) {
 		// exact mistake YK-011 now rejects at boot. Not a real credential.
 		"PAYSTACK_SECRET": "sk_live_fixture_not_a_real_key",
 		"METRICS_TOKEN":   "ci-metrics-token",
+		// Object storage + CBT ticket secret are mandatory in production
+		// (fixtures, not real credentials).
+		"S3_ENDPOINT":        "s3.eu-west-1.amazonaws.com",
+		"S3_ACCESS_KEY":      "fixture-access-key",
+		"S3_SECRET_KEY":      "fixture-secret-key",
+		"CBT_ATTEMPT_SECRET": "fixture-cbt-attempt-secret-0123456789abcdef",
 	}
 
 	t.Run("valid production config passes", func(t *testing.T) {
@@ -137,6 +143,62 @@ func TestValidate_ProductionFailFast(t *testing.T) {
 		require.NoError(t, Load().Validate())
 	})
 
+	// Uploads must not silently land on ephemeral local disk in production.
+	for _, key := range []string{"S3_ENDPOINT", "S3_ACCESS_KEY", "S3_SECRET_KEY"} {
+		t.Run("missing "+key+" rejected in production", func(t *testing.T) {
+			cfg := map[string]string{}
+			for k, v := range prodOK {
+				if k != key {
+					cfg[k] = v
+				}
+			}
+			set(cfg)
+			err := Load().Validate()
+			require.Error(t, err)
+			assert.Contains(t, err.Error(), key)
+		})
+		t.Run("placeholder "+key+" rejected in production", func(t *testing.T) {
+			cfg := map[string]string{}
+			for k, v := range prodOK {
+				cfg[k] = v
+			}
+			cfg[key] = "CHANGE_ME"
+			set(cfg)
+			err := Load().Validate()
+			require.Error(t, err)
+			assert.Contains(t, err.Error(), key)
+		})
+	}
+
+	// A per-boot random ticket key invalidates in-progress timed exams on
+	// every deploy, so the secret is mandatory (and must be strong + real).
+	for name, val := range map[string]string{
+		"missing":     "",
+		"too short":   "short-secret",
+		"placeholder": "CHANGE_ME_32_chars_minimum_xxxxxxxxxxxx",
+	} {
+		t.Run(name+" CBT_ATTEMPT_SECRET rejected in production", func(t *testing.T) {
+			cfg := map[string]string{}
+			for k, v := range prodOK {
+				cfg[k] = v
+			}
+			if val == "" {
+				delete(cfg, "CBT_ATTEMPT_SECRET")
+			} else {
+				cfg["CBT_ATTEMPT_SECRET"] = val
+			}
+			set(cfg)
+			err := Load().Validate()
+			require.Error(t, err)
+			assert.Contains(t, err.Error(), "CBT_ATTEMPT_SECRET")
+		})
+	}
+
+	t.Run("S3 and CBT secret stay optional outside production", func(t *testing.T) {
+		set(map[string]string{"ENVIRONMENT": "staging"})
+		require.NoError(t, Load().Validate())
+	})
+
 	t.Run("development defaults pass (dev is unconstrained)", func(t *testing.T) {
 		os.Clearenv()
 		require.NoError(t, Load().Validate())
@@ -153,6 +215,51 @@ func TestValidate_ProductionFailFast(t *testing.T) {
 		assert.Error(t, Load().Validate(), "prod must require METRICS_TOKEN")
 	})
 }
+
+// The in-memory store fallback must be opt-in outside local dev: a staging
+// box that cannot reach Postgres has to fail, not silently serve from RAM.
+func TestAllowMemoryStore(t *testing.T) {
+	cases := []struct {
+		name string
+		env  string  // ENVIRONMENT
+		flag *string // ALLOW_MEMORY_STORE (nil = unset)
+		want bool
+	}{
+		{"development default", "development", nil, true},
+		{"dev alias default", "dev", nil, true},
+		{"local default", "local", nil, true},
+		{"test default", "test", nil, true},
+		{"case-insensitive", "Development", nil, true},
+		{"staging default is closed", "staging", nil, false},
+		{"unknown env default is closed", "preview", nil, false},
+		{"staging explicit opt-in", "staging", strPtr("true"), true},
+		{"development explicit opt-out", "development", strPtr("false"), false},
+		{"empty flag falls back to the env default", "staging", strPtr(""), false},
+		{"typo fails closed", "development", strPtr("ture"), false},
+		{"production never", "production", nil, false},
+		{"production ignores opt-in", "production", strPtr("true"), false},
+		{"prod alias ignores opt-in", "prod", strPtr("true"), false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("ALLOW_MEMORY_STORE", "") // registers restore; cleared below when nil
+			if tc.flag == nil {
+				os.Unsetenv("ALLOW_MEMORY_STORE")
+			} else {
+				os.Setenv("ALLOW_MEMORY_STORE", *tc.flag)
+			}
+			assert.Equal(t, tc.want, Config{Environment: tc.env}.AllowMemoryStore())
+		})
+	}
+
+	t.Run("unset ENVIRONMENT loads as development and allows it", func(t *testing.T) {
+		t.Setenv("ENVIRONMENT", "")
+		t.Setenv("ALLOW_MEMORY_STORE", "")
+		assert.True(t, Load().AllowMemoryStore())
+	})
+}
+
+func strPtr(s string) *string { return &s }
 
 func splitEnv(kv string) (string, string) {
 	for i := 0; i < len(kv); i++ {

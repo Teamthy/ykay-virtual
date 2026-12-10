@@ -78,7 +78,7 @@ func (h *LearningHandler) CreateAssessment(w http.ResponseWriter, r *http.Reques
 		WriteAppError(w, err)
 		return
 	}
-	tutorID, err := h.authz.ResolveTutor(r.Context(), actor, req.TutorProfileID)
+	tutorID, err := h.authz.ResolveApprovedTutor(r.Context(), actor, req.TutorProfileID)
 	if err != nil {
 		WriteAppError(w, err)
 		return
@@ -148,7 +148,14 @@ func (h *LearningHandler) SetDiagnostic(w http.ResponseWriter, r *http.Request) 
 		WriteAppError(w, err)
 		return
 	}
-	if err := h.svc.SetDiagnostic(r.Context(), assessmentID, req.Diagnostic); err != nil {
+	tutorID := uuid.Nil
+	if !actor.IsAdmin {
+		if tutorID, err = h.authz.ResolveTutor(r.Context(), actor, ""); err != nil {
+			WriteAppError(w, err)
+			return
+		}
+	}
+	if err := h.svc.SetDiagnostic(r.Context(), assessmentID, req.Diagnostic, tutorID, actor.IsAdmin); err != nil {
 		WriteAppError(w, err)
 		return
 	}
@@ -161,6 +168,10 @@ func (h *LearningHandler) SetDiagnostic(w http.ResponseWriter, r *http.Request) 
 //     students/parents get every published exam across their confirmed
 //     cohorts (the exam hub). Admins must pass cohort_id.
 func (h *LearningHandler) ListAssessments(w http.ResponseWriter, r *http.Request) {
+	actor := requireActor(w, r)
+	if actor == nil {
+		return
+	}
 	raw := r.URL.Query().Get("cohort_id")
 	if raw != "" {
 		cohortID, err := uuid.Parse(raw)
@@ -177,10 +188,6 @@ func (h *LearningHandler) ListAssessments(w http.ResponseWriter, r *http.Request
 		return
 	}
 
-	actor := requireActor(w, r)
-	if actor == nil {
-		return
-	}
 	if hasSessionRole(actor.Roles, "TUTOR") {
 		tutorID, err := h.authz.ResolveTutor(r.Context(), actor, "")
 		if err != nil {
@@ -268,12 +275,16 @@ func (h *LearningHandler) SubmitAssessment(w http.ResponseWriter, r *http.Reques
 // --- Grading ---
 
 func (h *LearningHandler) ListSubmissions(w http.ResponseWriter, r *http.Request) {
+	actor := requireActor(w, r)
+	if actor == nil {
+		return
+	}
 	assignmentID, err := ParseUUID(r, "assignmentId")
 	if err != nil {
 		WriteAppError(w, err)
 		return
 	}
-	list, err := h.svc.ListSubmissionsByAssignment(r.Context(), assignmentID)
+	list, err := h.svc.ListSubmissionsByAssignment(r.Context(), actor.UserID, actor.IsAdmin, assignmentID)
 	if err != nil {
 		WriteAppError(w, err)
 		return
@@ -299,7 +310,7 @@ func (h *LearningHandler) GradeSubmission(w http.ResponseWriter, r *http.Request
 		WriteAppError(w, err)
 		return
 	}
-	if err := h.svc.GradeSubmission(r.Context(), actor.UserID, submissionID, req.Score, req.Feedback); err != nil {
+	if err := h.svc.GradeSubmission(r.Context(), actor.UserID, actor.IsAdmin, submissionID, req.Score, req.Feedback); err != nil {
 		WriteAppError(w, err)
 		return
 	}
@@ -333,7 +344,7 @@ func (h *LearningHandler) CreateProgressReport(w http.ResponseWriter, r *http.Re
 		WriteAppError(w, pkg.BadRequest("student_profile_id must be a valid UUID", nil))
 		return
 	}
-	tutorID, err := h.authz.ResolveTutor(r.Context(), actor, req.TutorProfileID)
+	tutorID, err := h.authz.ResolveApprovedTutor(r.Context(), actor, req.TutorProfileID)
 	if err != nil {
 		WriteAppError(w, err)
 		return
@@ -356,6 +367,7 @@ func (h *LearningHandler) CreateProgressReport(w http.ResponseWriter, r *http.Re
 		}
 	}
 	report, err := h.svc.CreateProgressReport(r.Context(), service.CreateReportInput{
+		IsAdmin:          actor.IsAdmin,
 		TutorUserID:      actor.UserID,
 		StudentProfileID: studentID,
 		TutorProfileID:   tutorID,

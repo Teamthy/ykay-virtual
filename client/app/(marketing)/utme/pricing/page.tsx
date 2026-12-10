@@ -1,17 +1,21 @@
+import { jsonLd as ldJson } from "@/lib/json-ld";
 import type { Metadata } from "next";
 import Link from "next/link";
 import { buildMetadata, breadcrumbJsonLd } from "@/lib/seo";
+import { utmeLabel } from "@/lib/exam-year";
 import { PageHero } from "@/components/layout/PageHero";
 import { Check, ArrowRight } from "lucide-react";
 
 export const revalidate = 600;
 
-export const metadata: Metadata = buildMetadata({
-  title: "UTME 2026 Pricing - Mastery & Plus | YK-Virtual",
-  description:
-    "Indicative UTME prep packages on virtual.ykaycollege.com - live classes, recordings, mocks and parent reports. Same login on mobile.",
-  path: "/utme-2026/pricing",
-});
+export function generateMetadata(): Metadata {
+  return buildMetadata({
+    title: `${utmeLabel()} Pricing - Mastery & Plus | YK-Virtual`,
+    description:
+      "Indicative UTME prep packages on virtual.ykaycollege.com - live classes, recordings, mocks and parent reports. Same login on mobile.",
+    path: "/utme/pricing",
+  });
+}
 
 const PACKAGES = [
   {
@@ -40,25 +44,26 @@ const PACKAGES = [
 ];
 
 export default function UtmePricingPage() {
+  const utme = utmeLabel();
   const breadcrumb = breadcrumbJsonLd([
     { name: "Home", item: "https://virtual.ykaycollege.com/" },
-    { name: "UTME 2026", item: "https://virtual.ykaycollege.com/utme-2026" },
+    { name: utme, item: "https://virtual.ykaycollege.com/utme" },
     {
       name: "Pricing",
-      item: "https://virtual.ykaycollege.com/utme-2026/pricing",
+      item: "https://virtual.ykaycollege.com/utme/pricing",
     },
   ]);
 
   return (
     <main className="bg-[#F9F6ED]">
-      <script type="application/ld+json" dangerouslySetInnerHTML={{ __html: JSON.stringify(breadcrumb) }} />
+      <script type="application/ld+json" dangerouslySetInnerHTML={{ __html: ldJson(breadcrumb) }} />
       <PageHero
         cover="/hero/utme.jpg"
         eyebrow="The right support for your prep"
         title="UTME pricing, made clear."
-        subtitle="Indicative 2026 packages. Confirm the next available intake, timetable and current fee with an advisor before making a payment."
-        crumbs={[{ name: "Home", href: "/" }, { name: "UTME 2026", href: "/utme-2026" }, { name: "Pricing" }]}
-        ctas={[{ label: "Ask about availability", href: "/utme-2026#callback", primary: true }]}
+        subtitle="Indicative packages. Confirm the next available intake, timetable and current fee with an advisor before making a payment."
+        crumbs={[{ name: "Home", href: "/" }, { name: utme, href: "/utme" }, { name: "Pricing" }]}
+        ctas={[{ label: "Ask about availability", href: "/utme#callback", primary: true }]}
       />
       <section className="w-full py-16 lg:py-24">
         <div className="container-x">
@@ -87,11 +92,11 @@ export default function UtmePricingPage() {
                     </li>
                   ))}
                 </ul>
-                <Link href="/utme-2026#callback" className="mt-auto inline-flex w-fit items-center gap-2 rounded-full bg-[#0F2A1A] px-6 py-3 text-[13px] font-bold text-white hover:bg-[#194732]">Ask about availability <ArrowRight size={14} /></Link>
+                <Link href="/utme#callback" className="mt-auto inline-flex w-fit items-center gap-2 rounded-full bg-[#0F2A1A] px-6 py-3 text-[13px] font-bold text-white hover:bg-[#194732]">Ask about availability <ArrowRight size={14} /></Link>
               </article>
             ))}
           </div>
-          <p className="mt-7 text-center text-[13px] text-[#0F2A1A]/70">Want to know more? <Link href="/utme-2026/faq" className="font-bold text-[#0F2A1A] underline underline-offset-2">Read the FAQs</Link></p>
+          <p className="mt-7 text-center text-[13px] text-[#0F2A1A]/70">Want to know more? <Link href="/utme/faq" className="font-bold text-[#0F2A1A] underline underline-offset-2">Read the FAQs</Link></p>
         </div>
       </section>
       <section className="w-full bg-[#0F2A1A] py-12 text-white lg:py-16">

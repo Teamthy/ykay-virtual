@@ -2,6 +2,7 @@ package ops
 
 import (
 	"database/sql"
+	"errors"
 	"fmt"
 	"log/slog"
 	"os"
@@ -11,8 +12,12 @@ import (
 	"golang.org/x/crypto/bcrypt"
 )
 
-// BootstrapOperators upserts named platform admins from env. No-op when
-// OPERATOR_PASSWORD (or SEED_OPERATOR_PASSWORD) is empty. Password is never logged.
+// BootstrapOperators creates the named platform admins from env on first
+// boot. It is CREATE-ONLY: an account that already exists is left exactly as
+// it is, so a password rotated in the app or a suspended/deleted operator
+// survives restarts (OPERATOR_PASSWORD is an initial password, not a
+// standing override). No-op when OPERATOR_PASSWORD (or
+// SEED_OPERATOR_PASSWORD) is empty. Password is never logged.
 //
 //	OPERATOR_ACADEMIC_EMAIL  → ACADEMIC_ADMIN
 //	OPERATOR_SUPER_EMAIL     → SUPER_ADMIN
@@ -30,24 +35,101 @@ func BootstrapOperators(db *sql.DB) error {
 	if err := ValidatePassword(pw); err != nil {
 		return fmt.Errorf("operator bootstrap: %w", err)
 	}
-	n := 0
-	if academic != "" {
-		if err := UpsertUser(db, academic, "ACADEMIC_ADMIN", pw); err != nil {
-			return fmt.Errorf("operator bootstrap %s: %w", academic, err)
+	created := 0
+	for _, op := range []struct{ email, role string }{
+		{academic, "ACADEMIC_ADMIN"},
+		{super, "SUPER_ADMIN"},
+	} {
+		if op.email == "" {
+			continue
 		}
-		n++
-		slog.Info("ops: academic admin ready", "email", academic)
-	}
-	if super != "" {
-		if err := UpsertUser(db, super, "SUPER_ADMIN", pw); err != nil {
-			return fmt.Errorf("operator bootstrap %s: %w", super, err)
+		ok, err := CreateUserIfAbsent(db, op.email, op.role, pw)
+		if err != nil {
+			return fmt.Errorf("operator bootstrap %s: %w", op.email, err)
 		}
-		n++
-		slog.Info("ops: super admin ready", "email", super)
+		if ok {
+			created++
+			slog.Info("ops: operator account created", "email", op.email, "role", op.role)
+		} else {
+			// Deliberately loud: an operator who expected OPERATOR_PASSWORD
+			// to reset a login must know it did not.
+			slog.Info("ops: operator account already exists — left untouched "+
+				"(password, status and roles are NOT reset from env; use the admin console or cmd/seedusers to change them)",
+				"email", op.email, "role", op.role)
+		}
 	}
-	slog.Info("ops: operator accounts upserted", "count", n)
+	slog.Info("ops: operator bootstrap complete", "created", created)
 	return nil
 }
+
+// CreateUserIfAbsent creates an ACTIVE, verified account with the given role
+// ONLY when no account with that email exists. It reports whether it created
+// one. An existing account is never modified — not its password, not its
+// status, not its roles — and that includes soft-deleted accounts
+// (deleted_at set): an operator who was deliberately removed or suspended
+// must not be resurrected by the next deploy.
+//
+// The insert and the role grant share one transaction, so a failed role
+// lookup cannot leave a role-less "admin" behind.
+func CreateUserIfAbsent(db *sql.DB, email, role, password string) (bool, error) {
+	email = strings.ToLower(strings.TrimSpace(email))
+
+	// Cheap pre-check first: avoids a cost-12 bcrypt on every boot once the
+	// account exists (the common case), and covers soft-deleted rows, which
+	// the partial unique index below does not see.
+	var exists bool
+	if err := db.QueryRow(`SELECT EXISTS (SELECT 1 FROM users WHERE lower(email) = $1)`, email).Scan(&exists); err != nil {
+		return false, err
+	}
+	if exists {
+		return false, nil
+	}
+
+	hash, err := bcrypt.GenerateFromPassword([]byte(password), 12)
+	if err != nil {
+		return false, err
+	}
+	tx, err := db.Begin()
+	if err != nil {
+		return false, err
+	}
+	defer func() { _ = tx.Rollback() }() // no-op after Commit
+
+	// DO NOTHING (not DO UPDATE): if another instance booting at the same
+	// time won the race, the row is theirs and we leave it alone.
+	var id string
+	err = tx.QueryRow(`
+		INSERT INTO users (email, password_hash, status, timezone, email_verified_at, onboarded_at)
+		VALUES ($1, $2, 'ACTIVE', 'Africa/Lagos', NOW(), NOW())
+		ON CONFLICT (email) WHERE deleted_at IS NULL DO NOTHING
+		RETURNING id::text`, email, string(hash)).Scan(&id)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	res, err := tx.Exec(`
+		INSERT INTO user_roles (user_id, role_id)
+		SELECT $1::uuid, r.id FROM roles r WHERE r.name = $2
+		ON CONFLICT (user_id, role_id) DO NOTHING`, id, role)
+	if err != nil {
+		return false, err
+	}
+	if n, _ := res.RowsAffected(); n != 1 {
+		return false, fmt.Errorf("role %q not found in roles table (are migrations applied?)", role)
+	}
+	if err := tx.Commit(); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
+// UpsertUser creates the account or — if it already exists — RESETS its
+// password and forces it ACTIVE. That is an explicit operator action: it is
+// for the seed CLIs (cmd/seedusers, cmd/seedlms) only and must never run at
+// boot (BootstrapOperators used to call it on every start, silently undoing
+// password rotations and suspensions).
 
 func UpsertUser(db *sql.DB, email, role, password string) error {
 	hash, err := bcrypt.GenerateFromPassword([]byte(password), 12)

@@ -71,7 +71,7 @@ DATABASE_URL="postgres://…" bash scripts/e2e-pg.sh   # release gate: full E2E 
 bash scripts/deploy.sh  # deploy (migrations included)
 bash scripts/deploy.sh --skip-migrate   # code-only deploy
 bash scripts/backup.sh  # manual backup → ./backups/
-bash scripts/restore.sh backups/yk-virtual-<ts>.dump   # DR restore (asks to confirm)
+bash scripts/restore.sh backups/yk-virtual-<ts>.dump "$TARGET_DATABASE_URL"   # DR restore (explicit target; asks to confirm)
 docker compose -f docker-compose.prod.yml logs -f api web   # logs
 docker compose -f docker-compose.prod.yml ps                # status
 ```
@@ -114,7 +114,7 @@ Restore drill (do this quarterly):
 
 ```bash
 docker compose -f docker-compose.prod.yml stop api web
-bash scripts/restore.sh backups/yk-virtual-<ts>.dump
+bash scripts/restore.sh backups/yk-virtual-<ts>.dump "$TARGET_DATABASE_URL"
 docker compose -f docker-compose.prod.yml up -d api web
 ```
 

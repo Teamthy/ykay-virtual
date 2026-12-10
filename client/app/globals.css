@@ -256,24 +256,20 @@
       opacity 0.2s ease;
   }
 
-  a:hover {
+  /* Specificity is held at one element (0,0,1) with :where() so any text
+     colour utility on the link itself always wins. Before this, the
+     dark-surface rule below (0,1,1) overrode utilities and painted lime
+     buttons with white, unreadable labels. */
+  a:where(:hover) {
     color: var(--color-primary-dark);
   }
 
   /* Dark / photo surfaces: do not paint deep-green links or black headings. */
-  .text-white a,
-  .bg-brand-navy a,
-  .bg-ink-900 a,
-  .section-dark-green a,
-  .section-black a {
+  :where(.text-white, .bg-brand-navy, .bg-ink-900, .section-dark-green, .section-black) a {
     color: inherit;
   }
 
-  .text-white a:hover,
-  .bg-brand-navy a:hover,
-  .bg-ink-900 a:hover,
-  .section-dark-green a:hover,
-  .section-black a:hover {
+  :where(.text-white, .bg-brand-navy, .bg-ink-900, .section-dark-green, .section-black) a:where(:hover) {
     color: var(--color-primary);
   }
 

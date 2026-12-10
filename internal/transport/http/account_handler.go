@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"os"
 	"strings"
+	"ykay-virtual/internal/config"
 
 	"ykay-virtual/internal/middleware"
 	"ykay-virtual/internal/service"
@@ -95,7 +96,7 @@ var resourceExts = map[string]string{
 }
 
 func NewAccountHandler(svc *service.AccountService) *AccountHandler {
-	cfg := middleware.DefaultCookieConfig(os.Getenv("ENVIRONMENT") == "production")
+	cfg := middleware.DefaultCookieConfig(config.EnvIsProduction())
 	cfg.Domain = os.Getenv("COOKIE_DOMAIN")
 	return &AccountHandler{svc: svc, cookieCfg: cfg}
 }
@@ -228,6 +229,14 @@ func (h *AccountHandler) UploadResource(w http.ResponseWriter, r *http.Request) 
 	}
 	if len(data) == 0 {
 		WriteAppError(w, pkg.BadRequest("empty upload", nil))
+		return
+	}
+	// The declared type is what the public bucket will serve, so it must
+	// match the bytes: no HTML dressed up as an image or a PDF.
+	sniffed := http.DetectContentType(data)
+	if strings.HasPrefix(sniffed, "text/html") ||
+		((strings.HasPrefix(ct, "image/") || ct == "application/pdf") && sniffed != ct) {
+		WriteAppError(w, pkg.BadRequest("file contents do not match the declared file type", nil))
 		return
 	}
 	// Gap #5: malware scan before the object is stored.

@@ -575,7 +575,32 @@ func (s *LessonService) ListLessonNotes(ctx context.Context, actorUserID uuid.UU
 	if err := s.canAccessLesson(ctx, actorUserID, isAdmin, lessonID); err != nil {
 		return nil, err
 	}
-	return s.notes.ListByLesson(ctx, lessonID)
+	all, err := s.notes.ListByLesson(ctx, lessonID)
+	if err != nil || isAdmin {
+		return all, err
+	}
+	// The lesson's tutor sees everything. A learner sees only class-wide
+	// notes and notes written about THEM — never a classmate's — and never
+	// notes the tutor kept private (is_visible_to_parent = false).
+	if lesson, lerr := s.lessons.GetByID(ctx, lessonID); lerr == nil && s.ownsLesson(ctx, actorUserID, lesson) == nil {
+		return all, nil
+	}
+	var own uuid.UUID
+	if s.studentByUserID != nil {
+		if profile, perr := s.studentByUserID(ctx, actorUserID); perr == nil && profile != nil {
+			own = profile.ID
+		}
+	}
+	out := make([]booking.LessonNote, 0, len(all))
+	for _, n := range all {
+		if !n.IsVisibleToParent {
+			continue
+		}
+		if n.StudentProfileID == nil || (own != uuid.Nil && *n.StudentProfileID == own) {
+			out = append(out, n)
+		}
+	}
+	return out, nil
 }
 
 // ListCohortResources — cohort material. Tutor-owner/admin or enrolled learner.

@@ -14,7 +14,7 @@ export function ExamSubjectBrowser() {
   return (
     <section className="w-full bg-[#F9F6ED] py-14 lg:py-20">
       <div className="container-x">
-        <p className="text-[11px] font-bold uppercase tracking-[0.18em] text-[#0F2A1A]/55">Browse the syllabus</p>
+        <p className="text-[11px] font-bold uppercase tracking-[0.18em] text-[#0F2A1A]/70">Browse the syllabus</p>
         <h2 className="mt-3 max-w-[18ch] font-display text-[clamp(2rem,4vw,3.4rem)] uppercase leading-[0.95] text-[#0F2A1A]">
           Pick an exam, then a subject
         </h2>
@@ -39,7 +39,7 @@ export function ExamSubjectBrowser() {
             <article key={exam.slug} className="rounded-[20px] border border-black/10 bg-white p-6 shadow-[0_8px_28px_rgba(15,42,26,0.05)]">
               <div className="flex items-baseline justify-between gap-3">
                 <h3 className="font-display text-[28px] uppercase leading-none text-[#0F2A1A]">{exam.code}</h3>
-                <span className="text-[12px] font-semibold text-[#0F2A1A]/55">{exam.name}</span>
+                <span className="text-[12px] font-semibold text-[#0F2A1A]/70">{exam.name}</span>
               </div>
               <div className="mt-4 flex flex-wrap gap-2">
                 {exam.subjects.map((s) => (

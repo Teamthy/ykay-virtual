@@ -98,6 +98,17 @@ func (m *RevisionMemory) SetTaskPriority(_ context.Context, taskID uuid.UUID, pr
 	return domain.ErrNotFound
 }
 
+func (m *RevisionMemory) TaskPlanID(_ context.Context, taskID uuid.UUID) (uuid.UUID, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for _, t := range m.tasks {
+		if t.ID == taskID {
+			return t.PlanID, nil
+		}
+	}
+	return uuid.Nil, domain.ErrNotFound
+}
+
 func (m *RevisionMemory) CompleteTask(_ context.Context, taskID uuid.UUID) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()

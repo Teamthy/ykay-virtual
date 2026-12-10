@@ -3,34 +3,45 @@
 import { useState } from "react";
 import { Mail, CheckCircle2, ArrowRight } from "lucide-react";
 
-const LIST_KEY = "yk-virtual-blog-newsletter";
+import { captureLead } from "@/features/leads/api";
 
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
 
 /**
- * Blog newsletter band — email-only capture. There is no dedicated
- * newsletter endpoint in the API, so the subscription is stored locally
- * and the copy stays honest about what happens next.
+ * Blog newsletter band — email-only capture. The address is stored
+ * server-side as a GENERAL_INTEREST lead (source "blog-newsletter") so the
+ * team can actually send the guides; success is only shown once it saved.
  */
 export function BlogNewsletter() {
   const [email, setEmail] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [done, setDone] = useState(false);
 
-  const submit = (e: React.FormEvent) => {
+  const [busy, setBusy] = useState(false);
+
+  const submit = async (e: React.FormEvent) => {
     e.preventDefault();
     const value = email.trim().toLowerCase();
     if (!EMAIL_RE.test(value)) {
       setError("Enter a valid email address");
       return;
     }
-    try {
-      localStorage.setItem(LIST_KEY, JSON.stringify({ email: value, at: new Date().toISOString() }));
-    } catch {
-      /* storage unavailable — still confirm the session-level intent */
-    }
+    setBusy(true);
     setError(null);
-    setDone(true);
+    try {
+      await captureLead({
+        name: "Newsletter subscriber",
+        email: value,
+        phone: "",
+        source: "blog-newsletter",
+        intent: "GENERAL_INTEREST",
+      });
+      setDone(true);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not subscribe — please try again");
+    } finally {
+      setBusy(false);
+    }
   };
 
   return (
@@ -79,9 +90,10 @@ export function BlogNewsletter() {
                 />
                 <button
                   type="submit"
-                  className="inline-flex shrink-0 items-center justify-center gap-2 rounded-full bg-[#0F2A1A] px-6 py-3 text-[13px] font-bold text-white transition hover:bg-black"
+                  disabled={busy}
+                  className="disabled:opacity-60 inline-flex shrink-0 items-center justify-center gap-2 rounded-full bg-[#0F2A1A] px-6 py-3 text-[13px] font-bold text-white transition hover:bg-black"
                 >
-                  Subscribe <ArrowRight size={14} />
+                  {busy ? "Subscribing…" : "Subscribe"} <ArrowRight size={14} />
                 </button>
               </div>
               {error && <p role="alert" className="mt-2 text-[12px] font-bold text-red-600">{error}</p>}

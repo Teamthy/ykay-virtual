@@ -180,7 +180,7 @@ export function GuaranteeBand() {
                 <div className="mt-5">
                   <div className={`inline-flex items-center gap-2 rounded-full px-3 py-2 ${card.lime ? "bg-white" : "bg-[#0F2A1A]/5"}`}>
                     <span className="text-[18px] font-extrabold leading-none">{card.price.split(" /")[0]}</span>
-                    <span className="text-[12px] opacity-60">/ month</span>
+                    <span className="text-[12px] opacity-80">/ month</span>
                     <span className="ml-1 grid size-6 place-items-center rounded-full bg-[#0F2A1A]"><span className={`size-3 rounded-full ${card.lime ? "bg-[#D6FF57]" : "bg-white"}`} /></span>
                   </div>
                 </div>

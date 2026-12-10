@@ -191,10 +191,10 @@ const RELATED = [
     img: "/home/card-jss.jpg",
   },
   {
-    title: "UTME 2026 prep pathway",
+    title: "Current UTME prep pathway",
     blurb: "Live classes, recordings, topic practice and timed CBT mocks.",
-    href: "/utme-2026",
-    tag: "UTME 2026",
+    href: "/utme",
+    tag: "UTME prep",
     img: "/home/card-utme.jpg",
   },
   {
@@ -458,7 +458,7 @@ export default function Jamb2026BiologyTopicsPage() {
             <div className="max-w-[640px]">
               <p className="text-[11px] font-bold uppercase tracking-[0.18em] text-[#D6FF57]">Prefer it taught, not just explained?</p>
               <h2 className="mt-3 font-display text-[clamp(1.7rem,3.4vw,2.6rem)] uppercase leading-[0.92] tracking-[-0.02em] text-white">
-                Join a live UTME 2026 cohort
+                Join a live UTME cohort
               </h2>
               <p className="mt-4 text-[14px] leading-[1.7] text-white/70">
                 Live Biology lessons from vetted tutors, recordings you can
@@ -467,8 +467,8 @@ export default function Jamb2026BiologyTopicsPage() {
               </p>
             </div>
             <div className="flex flex-wrap gap-3">
-              <Link href="/utme-2026" className="inline-flex items-center gap-2 rounded-full bg-[#D6FF57] px-6 py-3 text-[13px] font-bold text-[#0F2A1A] transition hover:bg-[#C8F030]">
-                See the UTME 2026 pathway <ArrowRight size={14} />
+              <Link href="/utme" className="inline-flex items-center gap-2 rounded-full bg-[#D6FF57] px-6 py-3 text-[13px] font-bold text-[#0F2A1A] transition hover:bg-[#C8F030]">
+                See the current UTME pathway <ArrowRight size={14} />
               </Link>
               <Link href="/cohorts" className="inline-flex items-center gap-2 rounded-full border border-white/30 px-6 py-3 text-[13px] font-bold text-white transition hover:bg-white/10">
                 Browse live cohorts

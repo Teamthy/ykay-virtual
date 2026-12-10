@@ -19,6 +19,12 @@ func setProdEnv(t *testing.T, extra map[string]string) {
 		"ALLOWED_ORIGINS": "https://virtual.ykaycollege.com",
 		"METRICS_TOKEN":   "metrics-token-value",
 		"SEED_DEMO_DATA":  "false",
+		// Required in production since the object-storage / CBT-secret
+		// fail-closed checks were added. Fixtures, not real credentials.
+		"S3_ENDPOINT":        "s3.eu-west-1.amazonaws.com",
+		"S3_ACCESS_KEY":      "fixture-access-key",
+		"S3_SECRET_KEY":      "fixture-secret-key",
+		"CBT_ATTEMPT_SECRET": "fixture-cbt-attempt-secret-0123456789abcdef",
 	}
 	for k, v := range extra {
 		base[k] = v

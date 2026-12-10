@@ -55,10 +55,19 @@ func (r *ChatRepo) GetThread(ctx context.Context, id uuid.UUID) (*chat.Thread, e
 	return &t, nil
 }
 
+// M13: the chat list queries had no LIMIT — one chatty account (or the admin
+// inbox, which lists EVERY thread) loaded the whole table into memory on each
+// request. They now return the most recent N; the API shapes are unchanged.
+const (
+	chatMaxThreadsPerUser    = 200
+	chatMaxThreadsAdmin      = 500
+	chatMaxMessagesPerThread = 500
+)
+
 func (r *ChatRepo) ListThreadsByUser(ctx context.Context, userID uuid.UUID) ([]chat.Thread, error) {
 	rows, err := r.db.QueryContext(ctx, `
 		SELECT id, user_id, title, status, rating, rating_comment, created_at, updated_at
-		FROM chat_threads WHERE user_id = $1 ORDER BY updated_at DESC`, userID)
+		FROM chat_threads WHERE user_id = $1 ORDER BY updated_at DESC LIMIT $2`, userID, chatMaxThreadsPerUser)
 	if err != nil {
 		return nil, fmt.Errorf("list chat threads: %w", err)
 	}
@@ -69,7 +78,7 @@ func (r *ChatRepo) ListThreadsByUser(ctx context.Context, userID uuid.UUID) ([]c
 func (r *ChatRepo) ListAllThreads(ctx context.Context) ([]chat.Thread, error) {
 	rows, err := r.db.QueryContext(ctx, `
 		SELECT id, user_id, title, status, rating, rating_comment, created_at, updated_at
-		FROM chat_threads ORDER BY updated_at DESC`)
+		FROM chat_threads ORDER BY updated_at DESC LIMIT $1`, chatMaxThreadsAdmin)
 	if err != nil {
 		return nil, fmt.Errorf("list all chat threads: %w", err)
 	}
@@ -94,9 +103,13 @@ func (r *ChatRepo) AddMessage(ctx context.Context, m *chat.Message) error {
 }
 
 func (r *ChatRepo) ListMessages(ctx context.Context, threadID uuid.UUID) ([]chat.Message, error) {
+	// Most recent N, returned oldest-first (same shape as before).
 	rows, err := r.db.QueryContext(ctx, `
-		SELECT id, thread_id, role, content, created_at
-		FROM chat_messages WHERE thread_id = $1 ORDER BY created_at ASC`, threadID)
+		SELECT id, thread_id, role, content, created_at FROM (
+			SELECT id, thread_id, role, content, created_at
+			FROM chat_messages WHERE thread_id = $1
+			ORDER BY created_at DESC, id DESC LIMIT $2
+		) recent ORDER BY created_at ASC, id ASC`, threadID, chatMaxMessagesPerThread)
 	if err != nil {
 		return nil, fmt.Errorf("list chat messages: %w", err)
 	}
