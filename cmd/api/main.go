@@ -164,6 +164,9 @@ func main() {
 	if err := cfg.Validate(); err != nil {
 		logx.Fatal("config invalid", "error", err)
 	}
+	for _, warning := range cfg.ProductionWarnings() {
+		slog.Error("PRODUCTION CONFIG INCOMPLETE", "detail", warning)
+	}
 	if !notification.EmailDeliveryConfigured() {
 		slog.Error("EMAIL DELIVERY NOT CONFIGURED — login codes, verification links, receipts and admin MFA emails will NOT reach users. Set RESEND_API_KEY (recommended) or SMTP_HOST/SMTP_USER/SMTP_PASS/EMAIL_FROM.")
 	} else {

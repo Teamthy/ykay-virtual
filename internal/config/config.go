@@ -271,11 +271,17 @@ func (c Config) Validate() error {
 	// attempt tickets with a random per-boot key, so every deploy/restart
 	// (and every second instance) invalidates the papers of students who are
 	// mid-way through a timed exam.
+	//
+	// A MISSING value is reported by ProductionWarnings rather than refused
+	// here, unless STRICT_PRODUCTION_CONFIG=true: existing deployments ran
+	// without it, and refusing to boot would take the whole API down on the
+	// first deploy of this check. A value that is SET but weak is always fatal.
 	if strings.TrimSpace(c.CBTAttemptSecret) == "" {
-		return errors.New("production: CBT_ATTEMPT_SECRET must be set (32+ chars, e.g. `openssl rand -hex 32`); " +
-			"without it in-progress timed exam papers are invalidated on every deploy/restart")
-	}
-	if len(c.CBTAttemptSecret) < 32 {
+		if strictProductionConfig() {
+			return errors.New("production: CBT_ATTEMPT_SECRET must be set (32+ chars, e.g. `openssl rand -hex 32`); " +
+				"without it in-progress timed exam papers are invalidated on every deploy/restart")
+		}
+	} else if len(c.CBTAttemptSecret) < 32 {
 		return errors.New("production: CBT_ATTEMPT_SECRET must be at least 32 characters")
 	}
 	if isPlaceholder(c.CBTAttemptSecret) {
@@ -292,6 +298,9 @@ func (c Config) Validate() error {
 		{"S3_SECRET_KEY", c.S3SecretKey},
 	} {
 		if strings.TrimSpace(kv.val) == "" {
+			if !strictProductionConfig() {
+				continue // reported by ProductionWarnings
+			}
 			return fmt.Errorf("production: %s must be set — S3-compatible object storage (S3_ENDPOINT, S3_ACCESS_KEY, "+
 				"S3_SECRET_KEY, buckets) is required; the local-disk fallback loses uploads", kv.env)
 		}
@@ -317,6 +326,46 @@ func (c Config) Validate() error {
 // isPlaceholder reports whether v is an unedited value copied from
 // .env.production.example / deploy/oci/env.production.template, which mark
 // every secret the operator must replace with "CHANGE_ME".
+// strictProductionConfig turns the production WARNINGS below into boot
+// failures. Set STRICT_PRODUCTION_CONFIG=true once the deployment has every
+// value, so a later misconfiguration cannot boot quietly.
+func strictProductionConfig() bool {
+	return strings.EqualFold(strings.TrimSpace(os.Getenv("STRICT_PRODUCTION_CONFIG")), "true")
+}
+
+// ProductionWarnings lists production settings that are missing but were not
+// refused by Validate (see STRICT_PRODUCTION_CONFIG). cmd/api logs each one at
+// ERROR level on every boot so the gap is visible until it is fixed.
+func (c Config) ProductionWarnings() []string {
+	if !c.IsProduction() {
+		return nil
+	}
+	var out []string
+	if strings.TrimSpace(c.CBTAttemptSecret) == "" {
+		out = append(out, "CBT_ATTEMPT_SECRET is not set: timed exam tickets use a per-boot key, so every deploy "+
+			"or restart invalidates papers in progress. Set a 32+ char secret (openssl rand -hex 32).")
+	}
+	var missing []string
+	for _, kv := range []struct{ env, val string }{
+		{"S3_ENDPOINT", c.S3Endpoint},
+		{"S3_ACCESS_KEY", c.S3AccessKey},
+		{"S3_SECRET_KEY", c.S3SecretKey},
+	} {
+		if strings.TrimSpace(kv.val) == "" {
+			missing = append(missing, kv.env)
+		}
+	}
+	if len(missing) > 0 {
+		out = append(out, strings.Join(missing, ", ")+" not set: uploads fall back to local disk, which is "+
+			"ephemeral on a PaaS — uploaded files are LOST on the next deploy. Configure S3-compatible storage.")
+	}
+	if len(strings.TrimSpace(os.Getenv("BFF_SHARED_SECRET"))) < 16 {
+		out = append(out, "BFF_SHARED_SECRET is not set (16+ chars, same value on the web app): per-IP rate "+
+			"limits cannot see web visitors' real addresses.")
+	}
+	return out
+}
+
 func isPlaceholder(v string) bool {
 	return strings.Contains(strings.ToUpper(v), "CHANGE_ME")
 }

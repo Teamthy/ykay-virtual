@@ -2,6 +2,7 @@ package config
 
 import (
 	"os"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -145,8 +146,8 @@ func TestValidate_ProductionFailFast(t *testing.T) {
 
 	// Uploads must not silently land on ephemeral local disk in production.
 	for _, key := range []string{"S3_ENDPOINT", "S3_ACCESS_KEY", "S3_SECRET_KEY"} {
-		t.Run("missing "+key+" rejected in production", func(t *testing.T) {
-			cfg := map[string]string{}
+		t.Run("missing "+key+" rejected in strict production", func(t *testing.T) {
+			cfg := map[string]string{"STRICT_PRODUCTION_CONFIG": "true"}
 			for k, v := range prodOK {
 				if k != key {
 					cfg[k] = v
@@ -156,6 +157,18 @@ func TestValidate_ProductionFailFast(t *testing.T) {
 			err := Load().Validate()
 			require.Error(t, err)
 			assert.Contains(t, err.Error(), key)
+		})
+		t.Run("missing "+key+" boots with a warning outside strict mode", func(t *testing.T) {
+			cfg := map[string]string{}
+			for k, v := range prodOK {
+				if k != key {
+					cfg[k] = v
+				}
+			}
+			set(cfg)
+			c := Load()
+			require.NoError(t, c.Validate())
+			assert.Contains(t, strings.Join(c.ProductionWarnings(), "\n"), key)
 		})
 		t.Run("placeholder "+key+" rejected in production", func(t *testing.T) {
 			cfg := map[string]string{}
@@ -184,6 +197,7 @@ func TestValidate_ProductionFailFast(t *testing.T) {
 			}
 			if val == "" {
 				delete(cfg, "CBT_ATTEMPT_SECRET")
+				cfg["STRICT_PRODUCTION_CONFIG"] = "true"
 			} else {
 				cfg["CBT_ATTEMPT_SECRET"] = val
 			}
@@ -193,6 +207,28 @@ func TestValidate_ProductionFailFast(t *testing.T) {
 			assert.Contains(t, err.Error(), "CBT_ATTEMPT_SECRET")
 		})
 	}
+
+	t.Run("missing CBT_ATTEMPT_SECRET boots with a warning outside strict mode", func(t *testing.T) {
+		cfg := map[string]string{}
+		for k, v := range prodOK {
+			if k != "CBT_ATTEMPT_SECRET" {
+				cfg[k] = v
+			}
+		}
+		set(cfg)
+		c := Load()
+		require.NoError(t, c.Validate())
+		assert.Contains(t, strings.Join(c.ProductionWarnings(), "\n"), "CBT_ATTEMPT_SECRET")
+	})
+
+	t.Run("a complete production config has no warnings", func(t *testing.T) {
+		cfg := map[string]string{"BFF_SHARED_SECRET": "fixture-bff-secret-0123456789"}
+		for k, v := range prodOK {
+			cfg[k] = v
+		}
+		set(cfg)
+		assert.Empty(t, Load().ProductionWarnings())
+	})
 
 	t.Run("S3 and CBT secret stay optional outside production", func(t *testing.T) {
 		set(map[string]string{"ENVIRONMENT": "staging"})

@@ -128,9 +128,13 @@ redirect URIs:
 
 ### 1.8 Fail-closed production requirements (boot refuses without them)
 
-`config.Validate()` stops the API at boot in production (`ENVIRONMENT` =
-`production` or `prod`) unless all of these are set to real values (a value
-still containing `CHANGE_ME` is rejected):
+These are required for a correct production deployment (`ENVIRONMENT` =
+`production` or `prod`). A value that is set but weak or still contains
+`CHANGE_ME` stops the API at boot. A value that is **missing** is logged at
+ERROR level (`PRODUCTION CONFIG INCOMPLETE`) on every boot but does not stop
+it, so existing deployments keep running while you fill them in. Once all are
+set, add `STRICT_PRODUCTION_CONFIG=true` and a missing value becomes a boot
+failure too:
 
 | Key                  | Why it is mandatory                                                                                                                                                                                                  |
 | -------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -143,8 +147,12 @@ Create the buckets named by `S3_PUBLIC_BUCKET` / `S3_PRIVATE_BUCKET` /
 `S3_QUARANTINE_BUCKET` first. On Render, `render.yaml` generates
 `CBT_ATTEMPT_SECRET` (`generateValue`) and lists the `S3_*` keys as
 `sync: false` (fill them in the dashboard). The compose stacks
-(`docker-compose.prod.yml`, `deploy/oci/docker-compose.oci.yml`) refuse to
-start without them.
+(`docker-compose.prod.yml`, `deploy/oci/docker-compose.oci.yml`) pass them
+through; the API logs any that are missing on every boot.
+
+`TRUSTED_PROXY_HOPS=1` belongs with `BFF_SHARED_SECRET` (set on both the API
+and the web app). Set the hop count alone and every web visitor — who reaches
+the API through the web app's server — shares one rate-limit bucket.
 
 **`ALLOW_MEMORY_STORE`** — when Postgres is unreachable at boot the API may
 fall back to a throw-away in-memory store **only** if this resolves to true.
@@ -219,7 +227,9 @@ GOOGLE_REDIRECT_URL      = https://www.yourdomain.com/auth/google/callback
 
 1. **Render**: `METRICS_TOKEN` (boot refuses production without it), plus
    `S3_ENDPOINT` / `S3_ACCESS_KEY` / `S3_SECRET_KEY` and `CBT_ATTEMPT_SECRET`
-   (§1.8 — boot refuses production without them too)
+   (§1.8 — logged as an error on every boot until set; then set
+   `STRICT_PRODUCTION_CONFIG=true`), and `BFF_SHARED_SECRET` (same value on
+   Vercel) with `TRUSTED_PROXY_HOPS=1`
 2. **Render**: `PAYSTACK_SECRET` = `sk_live_...` (boot refuses without it)
 3. **Render**: `RESEND_API_KEY` + `EMAIL_FROM` + `EMAIL_PROVIDER=resend`
 4. **Render**: the 4 `TERMII_*`/`WHATSAPP_*` keys

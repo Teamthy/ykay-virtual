@@ -148,16 +148,23 @@ services:
       # trusts the visitor IP the Next.js proxy forwards.
       - key: BFF_SHARED_SECRET
         sync: false
-      # Render's edge appends one X-Forwarded-For entry.
+      # Render's edge appends one X-Forwarded-For entry, so "1" is correct —
+      # but set it ONLY together with BFF_SHARED_SECRET above (on both API
+      # and web). Without the secret, web traffic arrives from Vercel's egress
+      # and "1" would put every web visitor in one rate-limit bucket.
       - key: TRUSTED_PROXY_HOPS
-        value: "1"
-      # ── CBT attempt tickets (REQUIRED — boot refuses production without) ─
+        sync: false
+      # Once CBT_ATTEMPT_SECRET and S3_* are set, turn missing-value warnings
+      # into boot failures so a later misconfiguration cannot start quietly.
+      - key: STRICT_PRODUCTION_CONFIG
+        sync: false
+      # ── CBT attempt tickets (REQUIRED — logged on every boot until set) ──
       # Signs the stateless timed-exam tickets. Must be stable across
       # deploys/restarts or every deploy invalidates in-progress papers.
       # Render generates it once and keeps it; never rotate mid-exam.
       - key: CBT_ATTEMPT_SECRET
         generateValue: true
-      # ── Object storage (REQUIRED — boot refuses production without) ─────
+      # ── Object storage (REQUIRED — uploads are lost on redeploy without) ─
       # Any S3-compatible store (Cloudflare R2, Backblaze B2, AWS S3, OCI
       # Object Storage). Without it uploads would land on the container's
       # ephemeral disk and be lost on the next deploy. Create the buckets

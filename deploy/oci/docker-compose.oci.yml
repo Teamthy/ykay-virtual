@@ -107,15 +107,15 @@ services:
       TRUSTED_PROXY_HOPS: ${TRUSTED_PROXY_HOPS:-}
       # Mandatory in production (config.Validate) — the local-disk fallback
       # loses uploads. Fail at `compose up` rather than at API boot.
-      S3_ENDPOINT: ${S3_ENDPOINT:?set S3_ENDPOINT (S3-compatible object storage is required in production)}
+      S3_ENDPOINT: ${S3_ENDPOINT:-}
       S3_PUBLIC_BUCKET: ${S3_PUBLIC_BUCKET:-yk-virtual-public}
       S3_PRIVATE_BUCKET: ${S3_PRIVATE_BUCKET:-yk-virtual-private}
       S3_REGION: ${S3_REGION:-us-east-1}
-      S3_ACCESS_KEY: ${S3_ACCESS_KEY:?set S3_ACCESS_KEY}
-      S3_SECRET_KEY: ${S3_SECRET_KEY:?set S3_SECRET_KEY}
+      S3_ACCESS_KEY: ${S3_ACCESS_KEY:-}
+      S3_SECRET_KEY: ${S3_SECRET_KEY:-}
       COLLEGE_API_URL: ${COLLEGE_API_URL:-}
       COLLEGE_SSO_SECRET: ${COLLEGE_SSO_SECRET:-}
-      CBT_ATTEMPT_SECRET: ${CBT_ATTEMPT_SECRET:?set CBT_ATTEMPT_SECRET (32+ chars)}
+      CBT_ATTEMPT_SECRET: ${CBT_ATTEMPT_SECRET:-}
       OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_EXPORTER_OTLP_ENDPOINT:-}
     depends_on:
       postgres:
