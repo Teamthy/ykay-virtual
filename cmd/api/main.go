@@ -482,6 +482,9 @@ func main() {
 		WithLeads(repos.Leads)
 	adminSvc.WithUsers(repos.Users, repos.Roles)
 	adminSvc.WithAuditLogs(repos.AuditRepo)
+	// A tutor assigned after families have already paid: create the missing
+	// escrow holds now rather than waiting for the worker sweep.
+	adminSvc.WithEscrowBackfill(paymentSvc.BackfillEscrowHoldsForCohort)
 	learningSvc := service.NewLearningService(repos.Learning, repos.Grading, repos.ProgressReports,
 		repos.Assignments, audit).WithNotifications(messagingSvc).
 		WithScope(repos.CohortRepo, repos.TutorSubjects).

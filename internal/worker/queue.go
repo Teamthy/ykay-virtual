@@ -368,18 +368,40 @@ func (q *RedisQueue) ack(ctx context.Context, raw string) {
 	}
 }
 
-// moveOut hands a job to its next home (the dead-letter list or the delayed
-// retry set) and removes it from processing in ONE MULTI/EXEC. M2: these
-// writes used to be fire-and-forget followed by an unconditional LREM, so a
-// Redis hiccup on the ZADD/LPUSH silently deleted the job. Now the job only
-// leaves processing if its next home was written; on failure it stays in
-// processing and the reaper redelivers it.
-func (q *RedisQueue) moveOut(ctx context.Context, raw string, write func(pipe redis.Pipeliner)) bool {
-	pipe := q.client.TxPipeline()
-	write(pipe)
-	pipe.LRem(ctx, q.keyProcessing, 1, raw)
-	pipe.HDel(ctx, q.keyProcessingAt, raw)
-	if _, err := pipe.Exec(ctx); err != nil {
+// moveOutScript — write the job's next home, THEN remove it from processing.
+// KEYS: processing, claimed_at hash, destination. ARGV: raw (as claimed),
+// next (payload to store), kind ("dead" | "delayed"), score (delayed only).
+// A Lua script (not MULTI/EXEC): redis.call raises on a failed write and
+// aborts the script BEFORE the LREM, whereas a MULTI keeps executing the
+// remaining commands after a command error.
+var moveOutScript = redis.NewScript(`
+if ARGV[3] == 'dead' then
+	redis.call('LPUSH', KEYS[3], ARGV[2])
+else
+	redis.call('ZADD', KEYS[3], ARGV[4], ARGV[2])
+end
+redis.call('LREM', KEYS[1], 1, ARGV[1])
+redis.call('HDEL', KEYS[2], ARGV[1])
+return 1`)
+
+// moveToDead / moveToDelayed hand a job to its next home (the dead-letter
+// list or the delayed retry set) and remove it from processing atomically.
+// M2: these writes used to be fire-and-forget followed by an unconditional
+// LREM, so a Redis hiccup on the ZADD/LPUSH silently deleted the job. Now the
+// job only leaves processing if its next home was written; on failure it
+// stays in processing and the reaper redelivers it.
+func (q *RedisQueue) moveToDead(ctx context.Context, raw, next string) bool {
+	return q.moveOut(ctx, raw, next, "dead", q.keyDead, 0)
+}
+
+func (q *RedisQueue) moveToDelayed(ctx context.Context, raw, next string, runAt time.Time) bool {
+	return q.moveOut(ctx, raw, next, "delayed", q.keyDelayed, runAt.Unix())
+}
+
+func (q *RedisQueue) moveOut(ctx context.Context, raw, next, kind, destKey string, score int64) bool {
+	err := moveOutScript.Run(ctx, q.client,
+		[]string{q.keyProcessing, q.keyProcessingAt, destKey}, raw, next, kind, score).Err()
+	if err != nil {
 		slog.Error("worker: could not persist job outcome — left in processing for redelivery", "error", err)
 		return false
 	}
@@ -393,7 +415,7 @@ func (q *RedisQueue) process(ctx context.Context, raw string) {
 	if err := json.Unmarshal([]byte(raw), &job); err != nil {
 		slog.Warn("worker: malformed job dropped", "error", err)
 		telemetry.JobDropped("malformed", backendRedis)
-		q.moveOut(ctx, raw, func(p redis.Pipeliner) { p.LPush(ctx, q.keyDead, raw) })
+		q.moveToDead(ctx, raw, raw)
 		return
 	}
 
@@ -403,7 +425,7 @@ func (q *RedisQueue) process(ctx context.Context, raw string) {
 	if !ok {
 		slog.Warn("worker: no handler for job — dead-lettered", "type", string(job.Type))
 		telemetry.JobDropped(string(job.Type), backendRedis)
-		q.moveOut(ctx, raw, func(p redis.Pipeliner) { p.LPush(ctx, q.keyDead, raw) })
+		q.moveToDead(ctx, raw, raw)
 		return
 	}
 
@@ -415,16 +437,15 @@ func (q *RedisQueue) process(ctx context.Context, raw string) {
 		job.LastError = err.Error()
 		if job.Attempts >= job.MaxAttempts {
 			dead := marshalJob(job)
-			if q.moveOut(ctx, raw, func(p redis.Pipeliner) { p.LPush(ctx, q.keyDead, dead) }) {
+			if q.moveToDead(ctx, raw, string(dead)) {
 				telemetry.JobDeadLettered(string(job.Type), backendRedis)
 				slog.Error("worker: job dead-lettered", "job_id", job.ID, "type", string(job.Type), "attempts", job.Attempts, "error", err)
 			}
 			return
 		}
 		delay := backoff(job.Attempts)
-		score := float64(time.Now().Add(delay).Unix())
 		retry := marshalJob(job)
-		if q.moveOut(ctx, raw, func(p redis.Pipeliner) { p.ZAdd(ctx, q.keyDelayed, redis.Z{Score: score, Member: retry}) }) {
+		if q.moveToDelayed(ctx, raw, string(retry), time.Now().Add(delay)) {
 			telemetry.JobRetried(string(job.Type), backendRedis)
 			slog.Warn("worker: job retry", "job_id", job.ID, "type", string(job.Type), "attempt", job.Attempts, "retry_in", delay.String(), "error", err)
 		}

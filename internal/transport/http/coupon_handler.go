@@ -4,6 +4,8 @@ import (
 	"net/http"
 	"time"
 
+	"github.com/google/uuid"
+
 	"ykay-virtual/internal/domain/payment"
 	"ykay-virtual/internal/service"
 	"ykay-virtual/pkg"
@@ -126,4 +128,34 @@ func (h *CouponHandler) Create(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	pkg.WriteSuccess(w, http.StatusCreated, coupon, nil)
+}
+
+// SetActive — POST /api/v1/admin/coupons/{id}/active { is_active } (admin).
+func (h *CouponHandler) SetActive(w http.ResponseWriter, r *http.Request) {
+	actor := requireActor(w, r)
+	if actor == nil {
+		return
+	}
+	if !actor.IsAdmin {
+		WriteAppError(w, pkg.Forbidden("admin access required"))
+		return
+	}
+	id, err := uuid.Parse(r.PathValue("id"))
+	if err != nil {
+		WriteAppError(w, pkg.BadRequest("invalid coupon id", nil))
+		return
+	}
+	var req struct {
+		IsActive bool `json:"is_active"`
+	}
+	if err := DecodeJSON(r, &req); err != nil {
+		WriteAppError(w, err)
+		return
+	}
+	coupon, err := h.svc.SetCouponActive(r.Context(), id, req.IsActive)
+	if err != nil {
+		WriteAppError(w, err)
+		return
+	}
+	pkg.WriteSuccess(w, http.StatusOK, coupon, nil)
 }

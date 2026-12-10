@@ -230,3 +230,23 @@ func (s *CouponService) ListCoupons(ctx context.Context, page, pageSize int) ([]
 	}
 	return s.repo.List(ctx, page, pageSize)
 }
+
+// SetCouponActive — admin pauses or resumes a coupon. Pausing takes effect on
+// the next validation; orders already placed with the code keep their price.
+func (s *CouponService) SetCouponActive(ctx context.Context, id uuid.UUID, active bool) (*payment.Coupon, error) {
+	if s.repo == nil {
+		return nil, domain.ErrNotFound
+	}
+	c, err := s.repo.GetByID(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	if c.IsActive == active {
+		return c, nil
+	}
+	c.IsActive = active
+	if err := s.repo.Update(ctx, c); err != nil {
+		return nil, err
+	}
+	return c, nil
+}

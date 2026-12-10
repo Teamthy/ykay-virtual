@@ -1371,6 +1371,25 @@ paths:
       responses:
         '201': { description: Coupon created }
 
+  /admin/coupons/{id}/active:
+    post:
+      tags: [admin]
+      summary: Pause or resume a coupon
+      security: [{ sessionCookie: [] }]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [is_active]
+              properties:
+                is_active: { type: boolean }
+      responses:
+        '200': { description: Updated coupon }
+
   /admin/notifications/whatsapp:
     post:
       tags: [admin]

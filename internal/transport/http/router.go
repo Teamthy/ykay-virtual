@@ -249,6 +249,7 @@ func NewRouterWithOrigins(version string, handlers *Handlers, allowedOrigins str
 	mux.HandleFunc("POST "+v1+"/coupons/validate", handlers.Coupons.Validate)
 	mux.HandleFunc("GET "+v1+"/admin/coupons", handlers.Coupons.List)
 	mux.HandleFunc("POST "+v1+"/admin/coupons", handlers.Coupons.Create)
+	mux.HandleFunc("POST "+v1+"/admin/coupons/{id}/active", handlers.Coupons.SetActive)
 	mux.HandleFunc("POST "+v1+"/admin/notifications/whatsapp", handlers.Notifier.SendWhatsApp)
 	mux.HandleFunc("POST "+v1+"/admin/cohorts/{cohortId}/certificates", handlers.Certificates.IssueForCohort)
 	mux.HandleFunc("GET "+v1+"/me/certificates", handlers.Certificates.ListMine)
