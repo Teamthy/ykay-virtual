@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"database/sql"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -18,6 +19,7 @@ import (
 	"ykay-virtual/internal/domain/leads"
 	"ykay-virtual/internal/domain/learning"
 	"ykay-virtual/internal/domain/payment"
+	"ykay-virtual/internal/domain/plus"
 	"ykay-virtual/internal/domain/practice"
 	"ykay-virtual/internal/logx"
 	"ykay-virtual/internal/notification"
@@ -70,6 +72,20 @@ type repos struct {
 	students   identity.StudentProfileRepository
 	exams      practice.Repository
 	digest     digest.Repository
+	// plusRepo — POOL-backed Plus repository (never one bound to a finished
+	// transaction; see the PlusReportService wiring below).
+	plusRepo plus.Repository
+	// db — the Postgres pool (nil in the in-memory dev fallback). Backs the
+	// durable job schedule (worker_job_runs).
+	db *sql.DB
+	// retention — session / auth-token purge (nil without Postgres).
+	retention authRetention
+}
+
+// authRetention — M13 daily cleanup of dead auth rows.
+type authRetention interface {
+	DeleteExpiredBefore(ctx context.Context, cutoff time.Time) (int64, error)
+	PurgeAuthTokensBefore(ctx context.Context, cutoff time.Time) (int64, error)
 }
 
 func main() {
@@ -123,12 +139,16 @@ func main() {
 		r.users,
 	)
 
-	// YK-Virtual Plus weekly report email (000067 / P4). The plus repo comes from
-	// the UoW (it shares the same store); nil when the UoW can't provide it.
+	// YK-Virtual Plus weekly report email (000067 / P4).
+	//
+	// H5: this used to be built from uow.Plus() of a unit of work that was
+	// rolled back on the very next line — the service kept a repository bound
+	// to a FINISHED transaction, so every later call failed with "sql:
+	// transaction has already been committed or rolled back" and no weekly
+	// report was ever sent. It now gets a pool-backed repository.
 	var plusReportSvc *service.PlusReportService
-	if uow, err := r.uowFactory.Begin(ctx); err == nil {
-		plusReportSvc = service.NewPlusReportService(uow.Plus(), r.users, notification.NewEmailSender(), cfg.SiteURL)
-		uow.Rollback()
+	if r.plusRepo != nil {
+		plusReportSvc = service.NewPlusReportService(r.plusRepo, r.users, notification.NewEmailSender(), cfg.SiteURL)
 	}
 
 	// Weekly parent progress digest (feature 3, 000076): honest per-child
@@ -147,8 +167,9 @@ func main() {
 	// sends go through the durable send_whatsapp queue; without it they
 	// dispatch directly through the configured WhatsApp sender.
 	var leadSvc *service.LeadService
+	var queue *worker.RedisQueue // hoisted: the shutdown path drains it
 	if redisClient != nil {
-		queue := worker.NewRedisQueue(redisClient)
+		queue = worker.NewRedisQueue(redisClient)
 		leadSvc = service.NewLeadService(r.leadsRepo, service.NewNotifierService(queue, nil), r.users, audit).
 			WithEmail(notification.NewEmailSender()) // nudge fallback when WhatsApp cannot reach the lead
 		queue.Register(worker.JobSendEmail, func(jctx context.Context, job worker.Job) error {
@@ -222,12 +243,102 @@ func main() {
 	defer dripTicker.Stop()
 	expireTicker := time.NewTicker(15 * time.Minute)
 	defer expireTicker.Stop()
-	payoutTicker := time.NewTicker(7 * 24 * time.Hour)
-	defer payoutTicker.Stop()
-	rankingTicker := time.NewTicker(24 * time.Hour)
-	defer rankingTicker.Stop()
-	archiveTicker := time.NewTicker(24 * time.Hour) // G7.3 audit retention
-	defer archiveTicker.Stop()
+
+	// --- Durable schedule for the long-interval jobs (H5) ---
+	// Daily/weekly jobs were driven by time.NewTicker(24h / 7*24h), which
+	// counts from process start: every deploy reset the clock, so these jobs
+	// effectively never ran. Their last-run time now lives in Postgres
+	// (worker_job_runs) and each job runs whenever it is due — including
+	// right now at boot if it came due while no worker was up. See
+	// internal/worker/schedule.go.
+	var jobStore worker.JobRunStore = worker.NewMemoryJobRunStore()
+	if r.db != nil {
+		jobStore = worker.NewPgJobRunStore(r.db)
+	}
+	scheduler := worker.NewScheduler(jobStore)
+	scheduler.OnRun = func(name string, ok bool) { telemetry.CronRun(name, ok) }
+	const week, day = 7 * 24 * time.Hour, 24 * time.Hour
+
+	if !cfg.IsProduction() {
+		// Production is fail-closed (YK-005, above): the batch would only
+		// return "payouts disabled" every run, so it is not scheduled there.
+		scheduler.Add(worker.ScheduledJob{Name: "process_weekly_tutor_payouts", Interval: week, Lease: time.Hour,
+			Run: func(jctx context.Context) error {
+				n, err := paymentSvc.PayoutSvc.ProcessPendingPayouts(jctx, 200)
+				if err == nil {
+					slog.Info("cron: process_weekly_tutor_payouts", "paid", n)
+				}
+				return err
+			}})
+	}
+	if plusReportSvc != nil {
+		scheduler.Add(worker.ScheduledJob{Name: "send_plus_weekly_reports", Interval: week, Lease: time.Hour,
+			Run: func(jctx context.Context) error {
+				n, err := plusReportSvc.SendWeeklyReports(jctx)
+				if err == nil && n > 0 {
+					slog.Info("cron: send_plus_weekly_reports", "sent", n)
+				}
+				return err
+			}})
+	}
+	if digestSvc != nil {
+		scheduler.Add(worker.ScheduledJob{Name: "send_parent_progress_digests", Interval: week, Lease: time.Hour,
+			Run: func(jctx context.Context) error {
+				n, err := digestSvc.SendDigests(jctx)
+				if err == nil && n > 0 {
+					slog.Info("cron: send_parent_progress_digests", "sent", n)
+				}
+				return err
+			}})
+	}
+	scheduler.Add(worker.ScheduledJob{Name: "compute_tutor_ranking_score", Interval: day, Lease: time.Hour,
+		Run: func(jctx context.Context) error {
+			n, err := vettingSvc.RecomputeAllRankings(jctx)
+			if err == nil {
+				slog.Info("cron: compute_tutor_ranking_score", "updated", n)
+			}
+			return err
+		}})
+	scheduler.Add(worker.ScheduledJob{Name: "archive_audit_logs", Interval: day, Lease: time.Hour, // G7.3 audit retention
+		Run: func(jctx context.Context) error {
+			n, err := r.auditRepo.ArchiveOlderThan(jctx, auditCutoff(), 1000)
+			if err == nil && n > 0 {
+				slog.Info("cron: archive_audit_logs", "archived", n)
+			}
+			return err
+		}})
+	if r.retention != nil {
+		// M13: nothing ever called SessionRepo.DeleteExpired and nothing
+		// purged auth_tokens — both tables grew without bound.
+		scheduler.Add(worker.ScheduledJob{Name: "cleanup_expired_auth", Interval: day, Lease: 30 * time.Minute,
+			Run: func(jctx context.Context) error {
+				now := time.Now().UTC()
+				sessions, err := r.retention.DeleteExpiredBefore(jctx, now.AddDate(0, 0, -30))
+				if err != nil {
+					return err
+				}
+				tokens, err := r.retention.PurgeAuthTokensBefore(jctx, now.AddDate(0, 0, -7))
+				if err != nil {
+					return err
+				}
+				if sessions > 0 || tokens > 0 {
+					slog.Info("cron: cleanup_expired_auth", "sessions_deleted", sessions, "auth_tokens_deleted", tokens)
+				}
+				return nil
+			}})
+	}
+	// H1: orders paid while their cohort had no tutor have no escrow hold, so
+	// the tutor would never be paid. Idempotent sweep (also runs at boot):
+	// creates the missing hold once the cohort has a tutor.
+	scheduler.Add(worker.ScheduledJob{Name: "backfill_missing_escrow_holds", Interval: 15 * time.Minute, Lease: 14 * time.Minute,
+		Run: func(jctx context.Context) error {
+			n, err := paymentSvc.BackfillMissingEscrowHolds(jctx, 500)
+			if n > 0 {
+				slog.Info("cron: backfill_missing_escrow_holds", "holds_created", n)
+			}
+			return err
+		}})
+	scheduler.Start(ctx)
 
 	// Run once at boot so restarts immediately recover stale holds + attempts.
 	// Leader-election (A-09): a replica booting alongside a live winner skips
@@ -261,14 +372,14 @@ func main() {
 			release()
 		}
 		if release, ok := cronLock.TryLock(ctx, "expire_plus_subscriptions", 14*time.Minute); ok {
-			if uow, err := r.uowFactory.Begin(ctx); err == nil {
-				if _, perr := uow.Plus().ExpireEnded(ctx, time.Now().UTC()); perr != nil {
-					slog.Error("cron boot: expire_plus_subscriptions", "error", perr)
-					telemetry.CronRun("expire_plus_subscriptions", false)
-				} else {
-					telemetry.CronRun("expire_plus_subscriptions", true)
-				}
-				uow.Rollback()
+			// H5: this ran ExpireEnded inside a unit of work and then called
+			// Rollback() — the UPDATE was always undone, so subscriptions
+			// never became EXPIRED. expirePlusSubscriptions commits.
+			if _, perr := expirePlusSubscriptions(ctx, r); perr != nil {
+				slog.Error("cron boot: expire_plus_subscriptions", "error", perr)
+				telemetry.CronRun("expire_plus_subscriptions", false)
+			} else {
+				telemetry.CronRun("expire_plus_subscriptions", true)
 			}
 			release()
 		}
@@ -340,20 +451,15 @@ func main() {
 				// YK-Virtual Plus: expire subscriptions whose term passed, so the
 				// entitlement gate stops granting access after the period.
 				if release, ok := cronLock.TryLock(ctx, "expire_plus_subscriptions", 14*time.Minute); ok {
-					uow, uerr := r.uowFactory.Begin(ctx)
-					if uerr != nil {
-						slog.Error("cron: expire_plus_subscriptions", "error", uerr)
+					// Committed (was Rollback() — see expirePlusSubscriptions).
+					n, perr := expirePlusSubscriptions(ctx, r)
+					if perr != nil {
+						slog.Error("cron: expire_plus_subscriptions", "error", perr)
+						telemetry.CronRun("expire_plus_subscriptions", false)
 					} else {
-						n, perr := uow.Plus().ExpireEnded(ctx, time.Now().UTC())
-						uow.Rollback()
-						if perr != nil {
-							slog.Error("cron: expire_plus_subscriptions", "error", perr)
-							telemetry.CronRun("expire_plus_subscriptions", false)
-						} else {
-							telemetry.CronRun("expire_plus_subscriptions", true)
-							if n > 0 {
-								slog.Info("cron: expire_plus_subscriptions", "expired", n)
-							}
+						telemetry.CronRun("expire_plus_subscriptions", true)
+						if n > 0 {
+							slog.Info("cron: expire_plus_subscriptions", "expired", n)
 						}
 					}
 					release()
@@ -366,76 +472,6 @@ func main() {
 						telemetry.CronRun("send_payment_nudges", true)
 						if n > 0 {
 							slog.Info("cron: send_payment_nudges", "nudged", n)
-						}
-					}
-					release()
-				}
-			case <-payoutTicker.C:
-				if release, ok := cronLock.TryLock(ctx, "process_weekly_tutor_payouts", 6*24*time.Hour); ok {
-					n, err := paymentSvc.PayoutSvc.ProcessPendingPayouts(ctx, 200)
-					if err != nil {
-						slog.Error("cron: process_weekly_tutor_payouts", "error", err)
-						telemetry.CronRun("process_weekly_tutor_payouts", false)
-					} else {
-						telemetry.CronRun("process_weekly_tutor_payouts", true)
-						slog.Info("cron: process_weekly_tutor_payouts", "paid", n)
-					}
-					release()
-				}
-				// YK-Virtual Plus weekly report email (P4).
-				if plusReportSvc != nil {
-					if release, ok := cronLock.TryLock(ctx, "send_plus_weekly_reports", 6*24*time.Hour); ok {
-						n, rerr := plusReportSvc.SendWeeklyReports(ctx)
-						if rerr != nil {
-							slog.Error("cron: send_plus_weekly_reports", "error", rerr)
-							telemetry.CronRun("send_plus_weekly_reports", false)
-						} else {
-							telemetry.CronRun("send_plus_weekly_reports", true)
-							if n > 0 {
-								slog.Info("cron: send_plus_weekly_reports", "sent", n)
-							}
-						}
-						release()
-					}
-				}
-				// Weekly parent progress digest (feature 3, 000076).
-				if digestSvc != nil {
-					if release, ok := cronLock.TryLock(ctx, "send_parent_progress_digests", 6*24*time.Hour); ok {
-						n, derr := digestSvc.SendDigests(ctx)
-						if derr != nil {
-							slog.Error("cron: send_parent_progress_digests", "error", derr)
-							telemetry.CronRun("send_parent_progress_digests", false)
-						} else {
-							telemetry.CronRun("send_parent_progress_digests", true)
-							if n > 0 {
-								slog.Info("cron: send_parent_progress_digests", "sent", n)
-							}
-						}
-						release()
-					}
-				}
-			case <-rankingTicker.C:
-				if release, ok := cronLock.TryLock(ctx, "compute_tutor_ranking_score", 20*time.Hour); ok {
-					n, err := vettingSvc.RecomputeAllRankings(ctx)
-					if err != nil {
-						slog.Error("cron: compute_tutor_ranking_score", "error", err)
-						telemetry.CronRun("compute_tutor_ranking_score", false)
-					} else {
-						telemetry.CronRun("compute_tutor_ranking_score", true)
-						slog.Info("cron: compute_tutor_ranking_score", "updated", n)
-					}
-					release()
-				}
-			case <-archiveTicker.C:
-				if release, ok := cronLock.TryLock(ctx, "archive_audit_logs", 20*time.Hour); ok {
-					n, err := r.auditRepo.ArchiveOlderThan(ctx, auditCutoff(), 1000)
-					if err != nil {
-						slog.Error("cron: archive_audit_logs", "error", err)
-						telemetry.CronRun("archive_audit_logs", false)
-					} else {
-						telemetry.CronRun("archive_audit_logs", true)
-						if n > 0 {
-							slog.Info("cron: archive_audit_logs", "archived", n)
 						}
 					}
 					release()
@@ -453,12 +489,31 @@ func main() {
 	}
 	metricsSrv := serveMetrics(metricsPort, os.Getenv("METRICS_TOKEN"))
 
-	slog.Info("worker started", "crons", "expire_stale_booking_holds (15m), process_weekly_tutor_payouts (7d), compute_tutor_ranking_score (24h)")
+	slog.Info("worker started", "crons", "expire_stale_booking_holds (15m), durable schedule: weekly payouts/reports/digests (7d), ranking + audit archive + auth cleanup (24h), escrow backfill (15m)")
 
 	quit := make(chan os.Signal, 1)
 	signal.Notify(quit, syscall.SIGINT, syscall.SIGTERM)
 	<-quit
 	slog.Info("worker shutting down")
+	// M2 graceful drain: the old path returned straight away, killing any
+	// handler mid-flight and stranding its job in the processing list.
+	// Cancelling ctx stops the queue from TAKING new jobs and stops the cron
+	// loops; in-flight queue handlers keep an un-cancelled context and get a
+	// bounded window to finish and acknowledge. Anything still running after
+	// that stays in the processing list and is re-queued by the next
+	// worker's reaper (visibility timeout).
+	cancel()
+	const drainTimeout = 25 * time.Second // under the usual 30s SIGTERM→SIGKILL grace
+	if queue != nil {
+		if queue.Wait(drainTimeout) {
+			slog.Info("worker: job queue drained")
+		} else {
+			slog.Warn("worker: drain timeout — unfinished jobs will be re-queued after the visibility timeout")
+		}
+	}
+	if !scheduler.Wait(5 * time.Second) {
+		slog.Warn("worker: a scheduled job was still running at shutdown — its lease expires and it is retried")
+	}
 	if metricsSrv != nil {
 		shCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 		defer cancel()
@@ -511,6 +566,7 @@ func setupRepos(ctx context.Context, cfg config.Config) *repos {
 			students:   store.Students,
 			exams:      memory.NewPracticeExamMemory(),
 			digest:     memory.NewDigestMemory(),
+			plusRepo:   store.Plus,
 		}
 	}
 	_ = ctx
@@ -528,7 +584,21 @@ func setupRepos(ctx context.Context, cfg config.Config) *repos {
 		students:   postgres.NewStudentProfileRepo(pg.DB()),
 		exams:      postgres.NewPracticeExamRepo(pg.DB()),
 		digest:     postgres.NewDigestRepo(pg.DB()),
+		plusRepo:   postgres.NewPlusRepo(pg.DB()),
+		db:         pg.DB(),
+		retention:  postgres.NewSessionRepo(pg.DB()),
 	}
+}
+
+// expirePlusSubscriptions marks ACTIVE/TRIAL Plus subscriptions whose term
+// has ended as EXPIRED — and COMMITS it. The pool-backed repository runs the
+// UPDATE in autocommit mode; the previous code used a unit of work and then
+// called Rollback(), so the expiry never persisted.
+func expirePlusSubscriptions(ctx context.Context, r *repos) (int, error) {
+	if r.plusRepo == nil {
+		return 0, nil
+	}
+	return r.plusRepo.ExpireEnded(ctx, time.Now().UTC())
 }
 
 // auditCutoff — G7.3: rows older than AUDIT_RETENTION_DAYS (default 180)

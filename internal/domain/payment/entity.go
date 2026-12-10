@@ -167,9 +167,9 @@ type Payout struct {
 	FailureReason *string `json:"failure_reason,omitempty"`
 	// TransferAttempts — number of bank-transfer attempts started (000083).
 	// Each retry after a FAILED attempt needs a fresh provider reference.
-	TransferAttempts int `json:"transfer_attempts"`
-	CreatedAt   time.Time `json:"created_at"`
-	UpdatedAt   time.Time `json:"updated_at"`
+	TransferAttempts int       `json:"transfer_attempts"`
+	CreatedAt        time.Time `json:"created_at"`
+	UpdatedAt        time.Time `json:"updated_at"`
 }
 
 type PaymentProviderInterface interface {
