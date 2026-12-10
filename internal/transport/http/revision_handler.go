@@ -4,8 +4,11 @@ import (
 	"net/http"
 	"time"
 
+	"ykay-virtual/internal/middleware"
 	"ykay-virtual/internal/service"
 	"ykay-virtual/pkg"
+
+	"github.com/google/uuid"
 )
 
 // RevisionHandler — adaptive revision planner (feature 1, migration 000075).
@@ -89,6 +92,9 @@ func (h *RevisionHandler) Rebalance(w http.ResponseWriter, r *http.Request) {
 		WriteAppError(w, err)
 		return
 	}
+	if !h.ownsPlan(w, r, actor, id) {
+		return
+	}
 	changed, err := h.svc.Rebalance(r.Context(), id)
 	if err != nil {
 		WriteAppError(w, err)
@@ -106,6 +112,9 @@ func (h *RevisionHandler) Tasks(w http.ResponseWriter, r *http.Request) {
 	id, err := ParseUUID(r, "id")
 	if err != nil {
 		WriteAppError(w, err)
+		return
+	}
+	if !h.ownsPlan(w, r, actor, id) {
 		return
 	}
 	_, tasks, err := h.svc.GetPlan(r.Context(), id)
@@ -127,9 +136,34 @@ func (h *RevisionHandler) CompleteTask(w http.ResponseWriter, r *http.Request) {
 		WriteAppError(w, err)
 		return
 	}
+	owner, err := h.svc.TaskOwner(r.Context(), id)
+	if err != nil {
+		WriteAppError(w, err)
+		return
+	}
+	if _, err := h.authz.ResolveStudent(r.Context(), actor, owner.String()); err != nil {
+		WriteAppError(w, err)
+		return
+	}
 	if err := h.svc.CompleteTask(r.Context(), id); err != nil {
 		WriteAppError(w, err)
 		return
 	}
 	pkg.WriteSuccess(w, http.StatusOK, map[string]bool{"completed": true}, nil)
+}
+
+// ownsPlan — a revision plan is private to its learner (and their linked
+// guardians / admins). Plan and task routes take only an id, so without this
+// any signed-in user could read or change another student's plan by UUID.
+func (h *RevisionHandler) ownsPlan(w http.ResponseWriter, r *http.Request, actor *middleware.Actor, planID uuid.UUID) bool {
+	owner, err := h.svc.PlanOwner(r.Context(), planID)
+	if err != nil {
+		WriteAppError(w, err)
+		return false
+	}
+	if _, err := h.authz.ResolveStudent(r.Context(), actor, owner.String()); err != nil {
+		WriteAppError(w, err)
+		return false
+	}
+	return true
 }

@@ -1,3 +1,4 @@
+import { jsonLd as ldJson } from "@/lib/json-ld";
 import type { Metadata } from "next";
 import Link from "next/link";
 import { ArrowRight } from "lucide-react";
@@ -40,7 +41,7 @@ const EXAMS = [
     code: "JAMB",
     name: "UTME / Post-UTME",
     desc: "Topic revision, question analysis and computer-based mock sittings.",
-    href: "/utme-2026",
+    href: "/utme",
     photo: "/hero/utme.jpg",
   },
   {
@@ -96,8 +97,8 @@ export default function ExamPrepPage() {
 
   return (
     <main>
-      <script type="application/ld+json" dangerouslySetInnerHTML={{ __html: JSON.stringify(breadcrumb) }} />
-      <script type="application/ld+json" dangerouslySetInnerHTML={{ __html: JSON.stringify(course) }} />
+      <script type="application/ld+json" dangerouslySetInnerHTML={{ __html: ldJson(breadcrumb) }} />
+      <script type="application/ld+json" dangerouslySetInnerHTML={{ __html: ldJson(course) }} />
 
       <PageHero
         cover="/home/card-exam.jpg"
@@ -116,7 +117,7 @@ export default function ExamPrepPage() {
         <div className="container-x">
           <div className="flex flex-wrap items-end justify-between gap-4">
             <div>
-              <p className="text-[11px] font-bold uppercase tracking-[0.18em] text-[#0F2A1A]/55">Boards we prepare</p>
+              <p className="text-[11px] font-bold uppercase tracking-[0.18em] text-[#0F2A1A]/70">Boards we prepare</p>
               <h2 className="mt-3 font-display text-[clamp(2rem,4vw,3.4rem)] uppercase leading-[0.95] text-[#0F2A1A]">
                 One page per exam
               </h2>
@@ -186,7 +187,7 @@ export default function ExamPrepPage() {
       <section className="w-full bg-[#D6FF57] py-14 lg:py-16">
         <div className="container-x flex flex-wrap items-center justify-between gap-6">
           <div className="max-w-[40rem]">
-            <p className="text-[11px] font-bold uppercase tracking-[0.18em] text-[#0F2A1A]/60">Not sure where to start</p>
+            <p className="text-[11px] font-bold uppercase tracking-[0.18em] text-[#0F2A1A]/70">Not sure where to start</p>
             <h2 className="mt-2 font-display text-[clamp(1.8rem,3.5vw,3rem)] uppercase leading-[0.95] text-[#0F2A1A]">
               Tell us the exam and the date.
             </h2>

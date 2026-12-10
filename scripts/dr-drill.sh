@@ -53,12 +53,49 @@ echo "== Drill target: $DUMP ($(du -h "$DUMP" | cut -f1), $(find "$DUMP" -mmin -
 
 # ── 2. Create a scratch database on the same server ────────────────────────
 DRILL="ykv_drill_$(date -u +%Y%m%dT%H%M%SZ | tr -d 'T:' | tr '[:upper:]' '[:lower:]')"
-DRILL_URL=$(printf '%s' "$SOURCE" | sed -E 's#^(postgres://[^/]+/)[^/?]*#\1'"$DRILL"'#')
+# Derive the scratch URL by swapping ONLY the database-name path segment.
+# Accepts both URI schemes libpq does (postgres:// and postgresql:// — Neon
+# and most managed providers hand out the latter) and keeps any ?query
+# (sslmode, options, …). The previous sed matched only `postgres://`; with a
+# `postgresql://` URL it changed nothing, so DRILL_URL == SOURCE and the
+# restore below ran against the LIVE database.
+drill_url_for() { # <source-url> <drill-db-name>
+  local re='^(postgres(ql)?://[^/?#]+)(/[^?#]*)?(\?[^#]*)?$'
+  [[ "$1" =~ $re ]] || return 1
+  printf '%s/%s%s' "${BASH_REMATCH[1]}" "$2" "${BASH_REMATCH[4]}"
+}
+DRILL_URL=$(drill_url_for "$SOURCE" "$DRILL") || {
+  echo "✗ DATABASE_URL must be a postgres:// or postgresql:// URI (scheme://[user[:pass]@]host[:port]/db[?params]) — refusing to guess a scratch URL"
+  exit 1
+}
+# Guard 1 (static): the scratch URL must differ from the source URL.
+if [ "$DRILL_URL" = "$SOURCE" ]; then
+  echo "✗ scratch URL equals the source URL — refusing to restore over the source database"
+  exit 1
+fi
+SOURCE_DB=$(psql "$SOURCE" -v ON_ERROR_STOP=1 -tAc "SELECT current_database()")
+[ -n "$SOURCE_DB" ] || { echo "✗ could not determine the source database name"; exit 1; }
+if [ "$SOURCE_DB" = "$DRILL" ]; then
+  echo "✗ source database is already named $DRILL — refusing"
+  exit 1
+fi
 
-echo "== Creating scratch database $DRILL =="
+echo "== Creating scratch database $DRILL (source: $SOURCE_DB) =="
 psql "$SOURCE" -v ON_ERROR_STOP=1 -c "CREATE DATABASE $DRILL" >/dev/null
 if [ "$KEEP" != "1" ]; then
   trap 'psql "$SOURCE" -v ON_ERROR_STOP=1 -c "DROP DATABASE IF EXISTS $DRILL" >/dev/null' EXIT
+fi
+
+# Guard 2 (live): ask the server which database the scratch connection REALLY
+# lands in. This is the check that matters — it also catches PGDATABASE /
+# service-file / pooler overrides that no amount of URL parsing can see.
+DRILL_DB=$(psql "$DRILL_URL" -v ON_ERROR_STOP=1 -tAc "SELECT current_database()") || {
+  echo "✗ cannot connect to the scratch database via the derived URL — aborting before restore"
+  exit 1
+}
+if [ "$DRILL_DB" != "$DRILL" ] || [ "$DRILL_DB" = "$SOURCE_DB" ]; then
+  echo "✗ scratch connection resolved to database '$DRILL_DB' (expected '$DRILL', source is '$SOURCE_DB') — aborting before restore"
+  exit 1
 fi
 
 # ── 3. Restore the backup into the scratch database ────────────────────────

@@ -89,6 +89,19 @@ func (m *PlusMemory) UpsertPlan(_ context.Context, p *plus.Plan) error {
 	return nil
 }
 
+// InsertPlanIfMissing — seed-only insert (mirrors ON CONFLICT DO NOTHING):
+// an existing plan is never overwritten.
+func (m *PlusMemory) InsertPlanIfMissing(_ context.Context, p *plus.Plan) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if _, exists := m.plans[p.Code]; exists {
+		return nil
+	}
+	cp := *p
+	m.plans[p.Code] = &cp
+	return nil
+}
+
 func (m *PlusMemory) GetActiveByUser(_ context.Context, userID uuid.UUID, now time.Time) (*plus.Subscription, error) {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
@@ -99,6 +112,17 @@ func (m *PlusMemory) GetActiveByUser(_ context.Context, userID uuid.UUID, now ti
 		}
 	}
 	return nil, domain.ErrNotFound
+}
+
+func (m *PlusMemory) HasEverSubscribed(_ context.Context, userID uuid.UUID) (bool, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for _, s := range m.subscriptions {
+		if s.UserID == userID {
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
 func (m *PlusMemory) Activate(_ context.Context, s *plus.Subscription) error {

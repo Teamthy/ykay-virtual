@@ -70,58 +70,174 @@ func (r *PracticeExamRepo) CreateExam(ctx context.Context, e *practice.Exam) err
 	return nil
 }
 
+// inTx runs fn in ONE transaction. When the repo is bound to the pool
+// (*sql.DB — the normal wiring) it opens and commits/rolls back its own
+// transaction; when it is already bound to a caller's transaction it simply
+// joins it.
+func (r *PracticeExamRepo) inTx(ctx context.Context, fn func(q TxQuerier) error) error {
+	db, ok := r.db.(*sql.DB)
+	if !ok {
+		return fn(r.db)
+	}
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("begin practice exam tx: %w", err)
+	}
+	if err := fn(tx); err != nil {
+		_ = tx.Rollback()
+		return err
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("commit practice exam tx: %w", err)
+	}
+	return nil
+}
+
+// lockExam row-locks the exam (FOR UPDATE). Besides serializing concurrent
+// editors, this blocks a student from STARTING an attempt until we commit:
+// inserting a practice_attempts row takes a FOR KEY SHARE lock on the parent
+// exam (FK check), which conflicts with FOR UPDATE. So "has this exam any
+// attempts?" cannot change underneath the edit/delete decision.
+func lockExam(ctx context.Context, q TxQuerier, id uuid.UUID) error {
+	var got uuid.UUID
+	if err := q.QueryRowContext(ctx, `SELECT id FROM practice_exams WHERE id=$1 FOR UPDATE`, id).Scan(&got); err != nil {
+		if isNoRows(err) {
+			return practice.ErrNotFound
+		}
+		return fmt.Errorf("lock practice exam: %w", err)
+	}
+	return nil
+}
+
+func examHasAttempts(ctx context.Context, q TxQuerier, examID uuid.UUID) (bool, error) {
+	var has bool
+	if err := q.QueryRowContext(ctx,
+		`SELECT EXISTS (SELECT 1 FROM practice_attempts WHERE exam_id=$1)`, examID).Scan(&has); err != nil {
+		return false, fmt.Errorf("check practice attempts: %w", err)
+	}
+	return has, nil
+}
+
+// UpdateExam — H4. The old implementation ran UPDATE + DELETE FROM
+// practice_questions + an INSERT loop as separate autocommit statements on
+// the pool, with a brand-new UUID per question:
+//   - no transaction: a failed INSERT left the exam with half (or none) of
+//     its questions, live;
+//   - new ids: attempts store answers keyed by question id, so students
+//     mid-attempt were graded 0 and historic reviews lost every answer.
+//
+// Now everything happens in one transaction under the exam row lock, ids are
+// reconciled against the stored questions (rows are UPDATEd in place, only
+// genuinely new ones INSERTed, only genuinely removed ones DELETEd), and once
+// any attempt exists a structural change is refused (ErrExamHasAttempts).
 func (r *PracticeExamRepo) UpdateExam(ctx context.Context, e *practice.Exam) error {
 	now := time.Now().UTC()
 	var cohortID any
 	if e.CohortID != nil {
 		cohortID = *e.CohortID
 	}
-	res, err := r.db.ExecContext(ctx, `
-		UPDATE practice_exams SET subject=$2, title=$3, description=$4, duration_minutes=$5,
-		passing_score=$6, cohort_id=$7, status=$8, premium=$9, updated_at=$10 WHERE id=$1`,
-		e.ID, e.Subject, e.Title, e.Description, e.DurationMinutes, e.PassingScore,
-		cohortID, e.Status, e.Premium, now)
+	err := r.inTx(ctx, func(q TxQuerier) error {
+		if err := lockExam(ctx, q, e.ID); err != nil {
+			return err
+		}
+		existing, err := loadPracticeQuestions(ctx, q, e.ID)
+		if err != nil {
+			return err
+		}
+		practice.ReconcileQuestionIDs(existing, e.Questions)
+		hasAttempts, err := examHasAttempts(ctx, q, e.ID)
+		if err != nil {
+			return err
+		}
+		if hasAttempts && practice.StructuralChange(existing, e.Questions) {
+			return practice.ErrExamHasAttempts
+		}
+		if _, err := q.ExecContext(ctx, `
+			UPDATE practice_exams SET subject=$2, title=$3, description=$4, duration_minutes=$5,
+			passing_score=$6, cohort_id=$7, status=$8, premium=$9, updated_at=$10 WHERE id=$1`,
+			e.ID, e.Subject, e.Title, e.Description, e.DurationMinutes, e.PassingScore,
+			cohortID, e.Status, e.Premium, now); err != nil {
+			return fmt.Errorf("update practice exam: %w", err)
+		}
+		stored := make(map[uuid.UUID]bool, len(existing))
+		for _, old := range existing {
+			stored[old.ID] = true
+		}
+		kept := make(map[uuid.UUID]bool, len(e.Questions))
+		for i := range e.Questions {
+			qu := &e.Questions[i]
+			qu.ExamID = e.ID
+			kept[qu.ID] = true
+			opts, _ := json.Marshal(qu.Options)
+			if stored[qu.ID] {
+				if _, err := q.ExecContext(ctx, `
+					UPDATE practice_questions SET position=$3, text=$4, options=$5, correct_index=$6, explanation=$7
+					WHERE id=$1 AND exam_id=$2`,
+					qu.ID, qu.ExamID, qu.Position, qu.Text, opts, qu.CorrectIndex, qu.Explanation); err != nil {
+					return fmt.Errorf("update practice question: %w", err)
+				}
+				continue
+			}
+			if _, err := q.ExecContext(ctx, `
+				INSERT INTO practice_questions (id, exam_id, position, text, options, correct_index, explanation)
+				VALUES ($1,$2,$3,$4,$5,$6,$7)`,
+				qu.ID, qu.ExamID, qu.Position, qu.Text, opts, qu.CorrectIndex, qu.Explanation); err != nil {
+				return fmt.Errorf("insert practice question: %w", err)
+			}
+		}
+		for _, old := range existing {
+			if kept[old.ID] {
+				continue
+			}
+			// Only reachable when the exam has no attempts (guard above).
+			if _, err := q.ExecContext(ctx,
+				`DELETE FROM practice_questions WHERE id=$1 AND exam_id=$2`, old.ID, e.ID); err != nil {
+				return fmt.Errorf("delete practice question: %w", err)
+			}
+		}
+		return nil
+	})
 	if err != nil {
-		return fmt.Errorf("update practice exam: %w", err)
-	}
-	if n, _ := res.RowsAffected(); n == 0 {
-		return practice.ErrNotFound
-	}
-	// Replace questions wholesale (simple, consistent with the builder UX).
-	if _, err := r.db.ExecContext(ctx, `DELETE FROM practice_questions WHERE exam_id=$1`, e.ID); err != nil {
-		return fmt.Errorf("clear practice questions: %w", err)
-	}
-	for i := range e.Questions {
-		q := &e.Questions[i]
-		if q.ID == uuid.Nil {
-			q.ID = uuid.New()
-		}
-		q.ExamID = e.ID
-		opts, _ := json.Marshal(q.Options)
-		if _, err := r.db.ExecContext(ctx, `
-			INSERT INTO practice_questions (id, exam_id, position, text, options, correct_index, explanation)
-			VALUES ($1,$2,$3,$4,$5,$6,$7)`,
-			q.ID, q.ExamID, q.Position, q.Text, opts, q.CorrectIndex, q.Explanation); err != nil {
-			return fmt.Errorf("update practice question: %w", err)
-		}
+		return err
 	}
 	e.UpdatedAt = now
 	return nil
 }
 
+// DeleteExam — H4. practice_attempts references the exam ON DELETE CASCADE,
+// so the old hard DELETE silently erased every student's result for the exam
+// (scores feeding dashboards and parent digests). An exam with attempts is
+// now ARCHIVED (hidden from students, results kept); only a never-attempted
+// exam is physically deleted. Decided under the exam row lock.
 func (r *PracticeExamRepo) DeleteExam(ctx context.Context, id uuid.UUID) error {
-	res, err := r.db.ExecContext(ctx, `DELETE FROM practice_exams WHERE id=$1`, id)
-	if err != nil {
-		return fmt.Errorf("delete practice exam: %w", err)
-	}
-	if n, _ := res.RowsAffected(); n == 0 {
-		return practice.ErrNotFound
-	}
-	return nil
+	return r.inTx(ctx, func(q TxQuerier) error {
+		if err := lockExam(ctx, q, id); err != nil {
+			return err
+		}
+		hasAttempts, err := examHasAttempts(ctx, q, id)
+		if err != nil {
+			return err
+		}
+		if hasAttempts {
+			if _, err := q.ExecContext(ctx,
+				`UPDATE practice_exams SET status=$2, updated_at=NOW() WHERE id=$1`, id, practice.StatusArchived); err != nil {
+				return fmt.Errorf("archive practice exam: %w", err)
+			}
+			return nil
+		}
+		if _, err := q.ExecContext(ctx, `DELETE FROM practice_exams WHERE id=$1`, id); err != nil {
+			return fmt.Errorf("delete practice exam: %w", err)
+		}
+		return nil
+	})
 }
 
 func (r *PracticeExamRepo) loadQuestions(ctx context.Context, examID uuid.UUID) ([]practice.Question, error) {
-	rows, err := r.db.QueryContext(ctx, `
+	return loadPracticeQuestions(ctx, r.db, examID)
+}
+
+func loadPracticeQuestions(ctx context.Context, db TxQuerier, examID uuid.UUID) ([]practice.Question, error) {
+	rows, err := db.QueryContext(ctx, `
 		SELECT `+practiceQuestionColumns+` FROM practice_questions WHERE exam_id=$1 ORDER BY position`, examID)
 	if err != nil {
 		return nil, fmt.Errorf("list practice questions: %w", err)
@@ -242,10 +358,27 @@ func (r *PracticeExamRepo) UpdateAttempt(ctx context.Context, a *practice.Attemp
 	if a.Passed != nil {
 		passed = *a.Passed
 	}
-	if _, err := r.db.ExecContext(ctx, `
-		UPDATE practice_attempts SET submitted_at=$2, answers=$3, score=$4, passed=$5 WHERE id=$1`,
-		a.ID, submittedAt, answersRaw, score, passed); err != nil {
+	// H4: compare-and-set on "not yet submitted". Without the
+	// `submitted_at IS NULL` predicate two concurrent submits (double click,
+	// two tabs, client retry) both wrote, and the later one overwrote the
+	// stored answers and score of an already-marked attempt.
+	res, err := r.db.ExecContext(ctx, `
+		UPDATE practice_attempts SET submitted_at=$2, answers=$3, score=$4, passed=$5
+		WHERE id=$1 AND submitted_at IS NULL`,
+		a.ID, submittedAt, answersRaw, score, passed)
+	if err != nil {
 		return fmt.Errorf("update practice attempt: %w", err)
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		var exists bool
+		if err := r.db.QueryRowContext(ctx,
+			`SELECT EXISTS (SELECT 1 FROM practice_attempts WHERE id=$1)`, a.ID).Scan(&exists); err != nil {
+			return fmt.Errorf("update practice attempt: %w", err)
+		}
+		if !exists {
+			return practice.ErrAttemptNotFound
+		}
+		return practice.ErrAttemptSubmitted
 	}
 	return nil
 }

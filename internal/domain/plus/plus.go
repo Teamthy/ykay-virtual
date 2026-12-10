@@ -89,6 +89,10 @@ type Repository interface {
 	GetPlanByCode(ctx context.Context, code string) (*Plan, error)
 	GetPlanByID(ctx context.Context, id uuid.UUID) (*Plan, error)
 	UpsertPlan(ctx context.Context, p *Plan) error
+	// InsertPlanIfMissing seeds a plan only when its code does not exist yet
+	// (ON CONFLICT DO NOTHING). Used for the bundled defaults at boot so an
+	// admin's later price change / deactivation is never overwritten.
+	InsertPlanIfMissing(ctx context.Context, p *Plan) error
 
 	// Subscriptions
 	GetActiveByUser(ctx context.Context, userID uuid.UUID, now time.Time) (*Subscription, error)
@@ -96,6 +100,9 @@ type Repository interface {
 	// subscription that has not ended (feeds the Plus weekly-report cron).
 	ListActiveUserIDs(ctx context.Context, now time.Time) ([]uuid.UUID, error)
 	Activate(ctx context.Context, s *Subscription) error
+	// HasEverSubscribed reports whether the user has had ANY subscription
+	// (any status). A free trial is granted at most once per account.
+	HasEverSubscribed(ctx context.Context, userID uuid.UUID) (bool, error)
 	Cancel(ctx context.Context, id uuid.UUID) error
 	// ExpireEnded marks ACTIVE/TRIAL subscriptions whose term has passed as
 	// EXPIRED, so the entitlement gate stops returning access. Returns count.

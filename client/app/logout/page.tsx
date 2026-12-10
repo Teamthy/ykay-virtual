@@ -1,21 +1,25 @@
 "use client";
 
-import { useEffect } from "react";
-import { useLogout } from "@/hooks/useSession";
+import { useCallback } from "react";
+import { useRouter } from "next/navigation";
+import { useSession } from "@/hooks/useSession";
+import { homeForRoles } from "@/hooks/useDashboardRoute";
+import { LogoutDialog } from "@/components/layout/LogoutDialog";
 
-// Visiting /logout actually ends the session (cookie + server revoke) then
-// sends the visitor home. Previously this page only redirected, so the
-// person stayed signed in.
-export default function LogoutRedirectPage() {
-  const doLogout = useLogout();
-  useEffect(() => {
-    void doLogout();
-    // Intentionally once — useLogout returns a new function each render.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+// /logout asks for confirmation before ending the session. It used to log
+// out on page load, so ANY link or redirect to /logout (an <img src>, a
+// crafted link in a message, a prefetch) signed the visitor out without
+// their say-so. Ending the session now needs an explicit click in the same
+// LogoutDialog the app shell uses (which performs the POST /auth/logout).
+export default function LogoutPage() {
+  const router = useRouter();
+  const { user } = useSession();
+  const home = user ? homeForRoles(user.roles ?? []) : "/";
+  const stay = useCallback(() => router.replace(home), [router, home]);
   return (
-    <p className="px-6 py-16 text-center text-sm text-[#0F2A1A]/65">
-      Signing you out…
-    </p>
+    <main className="min-h-[60vh] px-6 py-16 text-center text-sm text-[#0F2A1A]/65">
+      <p>Confirm to log out of YK-Virtual.</p>
+      <LogoutDialog open onClose={stay} />
+    </main>
   );
 }

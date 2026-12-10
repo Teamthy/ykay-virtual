@@ -1,4 +1,5 @@
 import { apiFetch, Envelope } from "@/lib/api";
+import { isNotFound } from "@/lib/api-error";
 import type {
   AssessmentResult,
   AttemptWithQuestions,
@@ -40,8 +41,12 @@ export async function getMyProfile(): Promise<TutorProfile | null> {
   try {
     const res = await apiFetch<TutorProfile>("/tutors/me/vetting/profile");
     return res.data;
-  } catch {
-    return null; // no profile yet
+  } catch (e) {
+    // Only a 404 means "no profile yet". A 5xx / network failure must NOT be
+    // read as "no application" - the applicant would be sent to step 1 and
+    // hit "tutor profile already exists" on submit.
+    if (isNotFound(e)) return null;
+    throw e;
   }
 }
 

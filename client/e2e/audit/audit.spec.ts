@@ -30,8 +30,8 @@ test.describe("YK-Virtual 10-user audit", () => {
     await page.getByRole("link", { name: /programmes/i }).first().click().catch(() => {});
     await page.goto("/programmes");
     step("U1", "programmes", "PASS");
-    await page.goto("/utme-2026");
-    step("U1", "utme-2026", "PASS");
+    await page.goto("/utme");
+    step("U1", "utme", "PASS");
 
     const { email } = await registerVerifiedParent(request);
     await loginViaForm(page, email);

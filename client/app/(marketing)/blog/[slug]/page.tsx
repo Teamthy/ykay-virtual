@@ -2,6 +2,7 @@ import type { Metadata } from "next";
 import { buildMetadata, articleJsonLd } from "@/lib/seo";
 import { notFound } from "next/navigation";
 import { API_BASE, apiFetchSSR } from "@/lib/server-api";
+import { isMissingRecord } from "@/lib/api-error";
 import { Breadcrumbs } from "@/components/Breadcrumbs";
 import { InnerHero } from "@/components/layout/InnerHero";
 import { RelatedContent } from "@/components/RelatedContent";
@@ -72,8 +73,11 @@ export default async function BlogSlugPage(props: Props) {
   try {
     const res = await apiFetchSSR<BlogPostDTO>(`/content/blog/${params.slug}`);
     post = res.data;
-  } catch {
+  } catch (e) {
     post = fallback[params.slug] ?? null;
+    // No local copy: 404 only if the API says the post does not exist. An
+    // API blip is rethrown so ISR does not cache a 404 for a real post.
+    if (!post && !isMissingRecord(e)) throw e;
   }
   if (!post) return notFound();
 

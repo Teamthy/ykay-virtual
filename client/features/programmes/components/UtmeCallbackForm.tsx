@@ -3,7 +3,8 @@
 import { useState } from "react";
 import Link from "next/link";
 import { toast } from "sonner";
-import { apiFetch } from "@/lib/api";
+import { captureLead } from "@/features/leads/api";
+import { currentUtmeYear } from "@/lib/exam-year";
 
 const FIELD =
   "mt-1 w-full rounded-xl border border-black/10 bg-white px-4 py-3 text-sm text-[#0F2A1A] placeholder:text-[#0F2A1A]/65 focus:border-[#D6FF57] focus:outline-none focus:ring-2 focus:ring-[#D6FF57]/30";
@@ -31,19 +32,24 @@ export function UtmeCallbackForm() {
     setBusy(true);
     setError(null);
     try {
-      await apiFetch<unknown>("/support/tickets", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          email: "utme-2026@callback.ykvirtual",
-          subject: `UTME 2026 enrolment - ${form.name.trim()} (${form.level})`,
-          message: `UTME lead: ${form.name.trim()} · ${form.phone.trim()} · ${form.level}.`,
-        }),
+      // A callback request is a LEAD (name + phone), not a support ticket -
+      // it lands in the ops follow-up queue with the applicant's real
+      // contact details instead of a made-up email address.
+      await captureLead({
+        name: form.name.trim(),
+        phone: form.phone.trim(),
+        source: "utme-callback",
+        intent: "CALLBACK_REQUEST",
+        message: `UTME ${currentUtmeYear()} enrolment callback · level ${form.level}`,
       });
       setDone(true);
       toast.success("Request received — an advisor will contact you");
-    } catch {
-      setError("Could not submit - please use the contact page");
+    } catch (e) {
+      setError(
+        e instanceof Error && e.message
+          ? `Could not submit: ${e.message}`
+          : "Could not submit - please use the contact page",
+      );
     } finally {
       setBusy(false);
     }

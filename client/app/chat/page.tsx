@@ -145,7 +145,7 @@ export default function ChatPage() {
       <header className="flex items-center justify-between">
         <div>
           <p className="text-xs font-semibold uppercase tracking-[0.18em] text-[#0F2A1A]/65">
-            <Link href="/" className="hover:text-[#0F2A1A]">
+            <Link href="/" className="underline underline-offset-2 hover:text-[#0F2A1A]">
               YK-Virtual
             </Link>{" "}
             / Assistant

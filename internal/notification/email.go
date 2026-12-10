@@ -12,6 +12,7 @@ import (
 	"os"
 	"strings"
 	"time"
+	"ykay-virtual/internal/config"
 )
 
 // EmailSender — outbound email adapter (AGENTS.md internal/notification).
@@ -48,7 +49,7 @@ func (ConsoleEmailSender) Send(_ context.Context, to, subject, htmlBody string) 
 	// Safe logging (A-20/A-21): the console sender runs only when SMTP is not
 	// configured. In production that is a misconfiguration — warn WITHOUT
 	// logging the body (which may contain magic links/codes/PII).
-	if os.Getenv("ENVIRONMENT") == "production" {
+	if config.EnvIsProduction() {
 		slog.Error("email console sender used in production — SMTP_HOST is not set; OTP/codes are NOT emailed", "to", to, "subject", subject)
 		return fmt.Errorf("smtp not configured: set SMTP_HOST, SMTP_USER, SMTP_PASS, EMAIL_FROM")
 	}

@@ -4,6 +4,7 @@ import { useRouter } from "next/navigation";
 import { useEffect, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { useSession } from "@/hooks/useSession";
+import { loginWithReturn } from "@/lib/safe-next";
 import { DASHBOARD_ROLES, homeForRoles, isAdmin } from "@/hooks/useDashboardRoute";
 
 // RoleGate - every dashboard mounts this first. Once the session resolves,
@@ -12,13 +13,14 @@ import { DASHBOARD_ROLES, homeForRoles, isAdmin } from "@/hooks/useDashboardRout
 // retry a few times instead of bouncing to /login on the first empty read.
 
 export function RoleGate({ page }: { page: keyof typeof DASHBOARD_ROLES }) {
-  const { user, isLoading } = useSession();
+  const { user, isLoading, isError } = useSession();
   const router = useRouter();
   const qc = useQueryClient();
   const [tries, setTries] = useState(0);
 
   useEffect(() => {
-    if (isLoading) return;
+    // A failed session lookup is not "signed out" - the shell shows a retry.
+    if (isLoading || isError) return;
     if (user) {
       const allowed = DASHBOARD_ROLES[page] ?? [];
       if (isAdmin(user.roles)) {
@@ -37,8 +39,8 @@ export function RoleGate({ page }: { page: keyof typeof DASHBOARD_ROLES }) {
       }, 350);
       return () => clearTimeout(t);
     }
-    router.replace("/login");
-  }, [user, isLoading, page, router, tries, qc]);
+    router.replace(loginWithReturn());
+  }, [user, isLoading, isError, page, router, tries, qc]);
 
   return null;
 }

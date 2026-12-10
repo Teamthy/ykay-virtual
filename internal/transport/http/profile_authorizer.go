@@ -6,6 +6,7 @@ import (
 
 	"ykay-virtual/internal/domain"
 	"ykay-virtual/internal/domain/identity"
+	"ykay-virtual/internal/domain/tutor"
 	"ykay-virtual/internal/domain/vetting"
 	"ykay-virtual/internal/middleware"
 	"ykay-virtual/pkg"
@@ -116,4 +117,24 @@ func (a *ProfileAuthorizer) ResolveTutor(ctx context.Context, actor *middleware.
 	}
 
 	return uuid.Nil, pkg.Forbidden("tutor profile does not belong to this account")
+}
+
+// ResolveApprovedTutor is ResolveTutor for AUTHORING routes (publishing
+// exams, assessments, progress reports). Anyone can self-assign the TUTOR
+// role and open a DRAFT vetting profile, so "has a tutor profile" is not
+// enough to put content in front of students: the profile must have passed
+// vetting. Admins are exempt (they act for a named tutor).
+func (a *ProfileAuthorizer) ResolveApprovedTutor(ctx context.Context, actor *middleware.Actor, requestedRaw string) (uuid.UUID, error) {
+	id, err := a.ResolveTutor(ctx, actor, requestedRaw)
+	if err != nil || actor.IsAdmin {
+		return id, err
+	}
+	own, err := a.vetting.GetProfileByUserID(ctx, actor.UserID)
+	if err != nil {
+		return uuid.Nil, err
+	}
+	if own.Status != tutor.TutorStatusApproved {
+		return uuid.Nil, pkg.Forbidden("your tutor profile must be approved before you can publish content for students")
+	}
+	return id, nil
 }

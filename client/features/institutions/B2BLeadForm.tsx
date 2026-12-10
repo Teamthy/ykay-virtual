@@ -9,8 +9,6 @@ import { useSession } from "@/hooks/useSession";
 // B2B lead form - creates a real institution account (POST /institutions).
 // Signed-in users become the institution OWNER membership.
 
-const API = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8080/api/v1";
-
 export function B2BLeadForm({ defaultType, ctaLabel }: { defaultType: string; ctaLabel: string }) {
   const { user } = useSession();
   const [form, setForm] = useState({
@@ -38,9 +36,11 @@ export function B2BLeadForm({ defaultType, ctaLabel }: { defaultType: string; ct
     }
     setBusy(true);
     try {
-      const res = await fetch(`${API}/institutions`, {
+      // Same-origin proxy (apiFetch) so the session cookie rides along and a
+      // signed-in applicant is recorded as the institution OWNER. Throws with
+      // the API's message on any non-2xx.
+      await apiFetch<unknown>("/institutions", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           name: form.name,
           type: form.type,
@@ -50,10 +50,6 @@ export function B2BLeadForm({ defaultType, ctaLabel }: { defaultType: string; ct
           description: form.description || undefined,
         }),
       });
-      if (!res.ok) {
-        const body = await res.json().catch(() => null);
-        throw new Error(body?.error?.message ?? "request failed");
-      }
       setDone(true);
       toast.success("Application received!", {
         description: "Our team will contact you within one business day to set up your account.",

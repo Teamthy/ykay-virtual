@@ -48,4 +48,6 @@ type Repository interface {
 	// SetTaskPriority reprioritises a task and stamps its source (rebalance).
 	SetTaskPriority(ctx context.Context, taskID uuid.UUID, priority int, source string) error
 	CompleteTask(ctx context.Context, taskID uuid.UUID) error
+	// TaskPlanID returns the plan a task belongs to (ownership checks).
+	TaskPlanID(ctx context.Context, taskID uuid.UUID) (uuid.UUID, error)
 }

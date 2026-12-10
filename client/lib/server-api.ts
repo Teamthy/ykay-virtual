@@ -1,6 +1,10 @@
 // Server-safe API helpers (NO "use client" - callable from RSC/SSR).
 // Client-side helpers live in lib/api.ts.
 
+import { ApiError } from "@/lib/api-error";
+
+export { ApiError };
+
 export const API_BASE = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8080/api/v1";
 
 /**
@@ -67,7 +71,7 @@ export async function apiFetchSSR<T>(
   const revalidate = options.revalidate ?? 300; // ISR 5min default for catalogue
 
   if (Date.now() < breakerOpenUntil) {
-    throw new Error(`SSR fetch skipped (API unavailable) ${path}`);
+    throw new ApiError(`SSR fetch skipped (API unavailable) ${path}`, 0);
   }
 
   let res: Response;
@@ -85,14 +89,16 @@ export async function apiFetchSSR<T>(
     // Callers already try/catch and fall back to static content, but the
     // message must name the budget so build logs are diagnosable.
     tripBreaker();
-    throw new Error(`SSR fetch failed (timeout ${timeoutMs}ms) ${path}: ${String(cause)}`);
+    throw new ApiError(`SSR fetch failed (timeout ${timeoutMs}ms) ${path}: ${String(cause)}`, 0);
   }
 
   if (!res.ok) {
     // A 4xx/5xx answer means the API is reachable — that is an application
     // problem (or a legitimately missing record), not an outage, so it must
-    // not open the breaker.
-    throw new Error(`SSR fetch failed ${res.status} ${path}`);
+    // not open the breaker. The status rides on the error so pages can call
+    // notFound() for a real 404 only - never for a 5xx blip, which ISR would
+    // otherwise cache as a 404 page.
+    throw new ApiError(`SSR fetch failed ${res.status} ${path}`, res.status);
   }
 
   consecutiveFailures = 0;

@@ -4,11 +4,11 @@
 # Run:     see docker-compose.prod.yml
 
 # ── Stage 1: build ─────────────────────────────────────────────────────────
-# The image tag MUST satisfy the `go` directive in go.mod (currently 1.25.0).
+# The image tag MUST satisfy the `go` directive in go.mod (currently 1.26.0).
 # Official golang images run with GOTOOLCHAIN=local, so a module that asks for
-# a newer Go aborts the build instead of downloading a toolchain:
+# a newer Go aborts the build instead of downloading a toolchain, e.g.:
 #   go: go.mod requires go >= 1.25.0 (running go 1.22.12; GOTOOLCHAIN=local)
-# That is what broke the Render deploy. Keep this in lockstep with
+# That is what broke the Render deploy once. Keep this in lockstep with
 # .github/workflows/ci.yml (go-version) — `make toolchain-check` enforces it.
 FROM golang:1.26-alpine AS build
 WORKDIR /src

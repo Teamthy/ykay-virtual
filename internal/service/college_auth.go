@@ -180,6 +180,18 @@ func (c *CollegeAuthService) upsertAndStart(ctx context.Context, claims *college
 		return "", nil, nil, err
 	}
 
+	// A local row that was registered but never verified (possibly by someone
+	// else) is adopted by the College identity: credentials planted on it are
+	// discarded and it becomes active, instead of blocking SSO forever.
+	if user.Status == identity.UserStatusPending {
+		if err := c.auth.activateProvenAccount(ctx, user); err != nil {
+			return "", nil, nil, err
+		}
+	}
+	if err := c.auth.refuseFederatedAdmin(ctx, user); err != nil {
+		return "", nil, nil, err
+	}
+
 	// The College portal already refused suspended/inactive/revoked sessions,
 	// but re-check locally: a YK Virtual admin may have suspended this account
 	// independently, and that must still hold.

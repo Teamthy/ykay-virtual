@@ -1,3 +1,5 @@
+import { jsonLd as ldJson } from "@/lib/json-ld";
+import { utmeLabel } from "@/lib/exam-year";
 import type { Metadata } from "next";
 import Link from "next/link";
 import { buildMetadata, breadcrumbJsonLd, courseJsonLd } from "@/lib/seo";
@@ -26,8 +28,11 @@ const tracks = [
   },
   {
     title: "UTME / JAMB prep",
-    level: "UTME 2026",
-    href: "/utme-2026",
+    // Getter: read at render so the cycle year follows the calendar.
+    get level() {
+      return utmeLabel();
+    },
+    href: "/utme",
     note: "Indicative packages - confirm before pay",
     photo: "/hero/utme.jpg",
   },
@@ -60,11 +65,11 @@ export default function OnlineClassesPage() {
     <main>
       <script
         type="application/ld+json"
-        dangerouslySetInnerHTML={{ __html: JSON.stringify(breadcrumb) }}
+        dangerouslySetInnerHTML={{ __html: ldJson(breadcrumb) }}
       />
       <script
         type="application/ld+json"
-        dangerouslySetInnerHTML={{ __html: JSON.stringify(course) }}
+        dangerouslySetInnerHTML={{ __html: ldJson(course) }}
       />
 
       <PageHero

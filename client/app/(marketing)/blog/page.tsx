@@ -1,5 +1,6 @@
 import type { Metadata } from "next";
 import { buildMetadata } from "@/lib/seo";
+import { isPastCyclePost, pickFeatured } from "@/lib/blog-featured";
 import { apiFetchSSR } from "@/lib/server-api";
 import { PageHero } from "@/components/layout/PageHero";
 import { BlogNewsletter } from "@/components/home/BlogNewsletter";
@@ -49,7 +50,7 @@ const fallbackPosts: BlogPostDTO[] = [
   },
 ];
 
-const FEATURED_SLUG = "jamb-2026-biology-topics";
+const BIOLOGY_GUIDE_SLUG = "jamb-2026-biology-topics";
 
 /**
  * Every blog card needs a photo; the API DTO has no image field, so cards
@@ -57,7 +58,7 @@ const FEATURED_SLUG = "jamb-2026-biology-topics";
  * generic learner photo).
  */
 function postImage(p: BlogPostDTO): string {
-  if (p.slug === FEATURED_SLUG) return "/home/card-exam.jpg";
+  if (p.slug === BIOLOGY_GUIDE_SLUG) return "/home/card-exam.jpg";
   const tags = [...(p.subject_slugs ?? []), ...(p.exam_slugs ?? [])]
     .join(" ")
     .toLowerCase();
@@ -81,11 +82,13 @@ function postImage(p: BlogPostDTO): string {
 }
 
 function postTag(p: BlogPostDTO): string {
-  return (
+  const tag =
     (p.exam_slugs ?? []).join(" • ") ||
     (p.subject_slugs ?? []).join(" • ") ||
-    "Guide"
-  );
+    "Guide";
+  // A guide written for an exam sitting that has passed stays readable, but
+  // is labelled as archive so it is never mistaken for this year's guide.
+  return isPastCyclePost(p) ? `${tag} • Archive` : tag;
 }
 
 function formatDate(value?: string): string | null {
@@ -153,7 +156,7 @@ export default async function BlogPage() {
     // API down → fallback list (still SEO-safe, no fake claims)
   }
 
-  const featured = posts.find((p) => p.slug === FEATURED_SLUG) ?? posts[0];
+  const featured = pickFeatured(posts);
   const rest = featured ? posts.filter((p) => p.id !== featured.id) : posts;
 
   return (
@@ -182,7 +185,8 @@ export default async function BlogPage() {
                 className="absolute inset-0 h-full w-full object-cover transition duration-700 group-hover:scale-[1.05]"
               />
               <span className="absolute left-4 top-4 inline-flex items-center gap-1.5 rounded-full bg-[#D6FF57] px-3 py-1.5 text-[10px] font-extrabold uppercase tracking-[0.14em] text-[#0F2A1A] shadow">
-                <Sparkles size={11} aria-hidden="true" /> Featured guide
+                <Sparkles size={11} aria-hidden="true" />{" "}
+                {isPastCyclePost(featured) ? "From the archive" : "Featured guide"}
               </span>
             </div>
             <div className="flex flex-col justify-center p-6 lg:p-10">

@@ -199,6 +199,12 @@ func (g *GoogleAuthService) ExchangeCodeWithRedirect(ctx context.Context, code, 
 		return "", nil, nil, fmt.Errorf("%w: google account has no email", domain.ErrUnauthorized)
 	}
 
+	// Google must vouch for the address: an unverified Google email proves
+	// nothing about who owns it and must not open (or create) an account.
+	if !profile.VerifiedEmail {
+		return "", nil, nil, fmt.Errorf("%w: verify your email address with Google first, then try again", domain.ErrUnauthorized)
+	}
+
 	// 3) Upsert user by email.
 	user, err := g.auth.users.FindByEmail(ctx, strings.ToLower(profile.Email))
 	if errors.Is(err, domain.ErrNotFound) {
@@ -217,16 +223,16 @@ func (g *GoogleAuthService) ExchangeCodeWithRedirect(ctx context.Context, code, 
 			return "", nil, nil, uerr
 		}
 	}
-	if profile.VerifiedEmail && user.Status == identity.UserStatusPending {
-		now := g.auth.now().UTC()
-		user.EmailVerifiedAt = &now
-		user.Status = identity.UserStatusActive
-		if err := g.auth.users.Update(ctx, user); err != nil {
+	if user.Status == identity.UserStatusPending || user.EmailVerifiedAt == nil {
+		if err := g.auth.activateProvenAccount(ctx, user); err != nil {
 			return "", nil, nil, err
 		}
 	}
 	if !user.CanLogin() {
 		return "", nil, nil, fmt.Errorf("%w: account is not active", domain.ErrForbidden)
+	}
+	if err := g.auth.refuseFederatedAdmin(ctx, user); err != nil {
+		return "", nil, nil, err
 	}
 
 	// 4) Session (same path as password login).

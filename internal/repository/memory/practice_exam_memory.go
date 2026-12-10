@@ -54,6 +54,15 @@ func (m *PracticeExamMemory) UpdateExam(_ context.Context, e *practice.Exam) err
 	if !ok {
 		return practice.ErrNotFound
 	}
+	// Mirrors the Postgres repo (H4): stable question ids, and no structural
+	// change once the exam has attempts.
+	practice.ReconcileQuestionIDs(cur.Questions, e.Questions)
+	if m.hasAttemptsLocked(e.ID) && practice.StructuralChange(cur.Questions, e.Questions) {
+		return practice.ErrExamHasAttempts
+	}
+	for i := range e.Questions {
+		e.Questions[i].ExamID = e.ID
+	}
 	e.CreatedAt = cur.CreatedAt
 	e.UpdatedAt = time.Now().UTC()
 	cp := *e
@@ -65,11 +74,30 @@ func (m *PracticeExamMemory) UpdateExam(_ context.Context, e *practice.Exam) err
 func (m *PracticeExamMemory) DeleteExam(_ context.Context, id uuid.UUID) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if _, ok := m.exams[id]; !ok {
+	cur, ok := m.exams[id]
+	if !ok {
 		return practice.ErrNotFound
+	}
+	// Mirrors the Postgres repo (H4): an exam with attempts is archived, not
+	// deleted, so student results survive.
+	if m.hasAttemptsLocked(id) {
+		cur.Status = practice.StatusArchived
+		cur.UpdatedAt = time.Now().UTC()
+		return nil
 	}
 	delete(m.exams, id)
 	return nil
+}
+
+// hasAttemptsLocked reports whether any attempt references the exam.
+// Caller holds m.mu.
+func (m *PracticeExamMemory) hasAttemptsLocked(examID uuid.UUID) bool {
+	for _, a := range m.attempts {
+		if a.ExamID == examID {
+			return true
+		}
+	}
+	return false
 }
 
 func (m *PracticeExamMemory) GetExam(_ context.Context, id uuid.UUID) (*practice.Exam, error) {

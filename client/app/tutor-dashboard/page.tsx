@@ -45,6 +45,7 @@ import { requestCohortJoin } from "@/features/cohorts/api/join";
 import { DashboardPage } from "@/components/dashboard/DashboardPage";
 import { ExamAuthoring } from "@/components/tutor/ExamAuthoring";
 import { DashHero } from "@/components/dashboard/DashHero";
+import { QueryError } from "@/components/ui/query-error";
 
 // Tutor portal — tabbed workspace: Overview (KPIs + status + today) ·
 // Lessons (upcoming, attendance, notes) · Availability · Earnings · Profile
@@ -241,6 +242,8 @@ export default function TutorDashboardPage() {
       toast.success("Slot removed");
       qc.invalidateQueries({ queryKey: ["tutor", "availability"] });
     },
+    onError: (e) =>
+      toast.error(e instanceof Error ? e.message : "Could not remove the slot"),
   });
 
   const p = profile.data;
@@ -313,7 +316,7 @@ export default function TutorDashboardPage() {
   return (
     <DashboardPage>
       <RoleGate page="/tutor-dashboard" />
-      <WelcomeQuote variant="deep" />
+      <WelcomeQuote />
       <DashHero
         icon={<BookOpen size={20} />}
         kicker="Tutor workspace"
@@ -439,6 +442,8 @@ export default function TutorDashboardPage() {
             <h2 className="font-bold text-[#0F2A1A]">Today</h2>
             {lessons.isLoading ? (
               <Skeleton className="h-12 w-full mt-3 bg-white/20" />
+            ) : lessons.isError && !lessons.data ? (
+              <QueryError className="mt-3" what="today's lessons" onRetry={() => void lessons.refetch()} retrying={lessons.isFetching} />
             ) : today.length === 0 ? (
               <p className="mt-3 text-sm text-[#0F2A1A]/70">No lessons today.</p>
             ) : (
@@ -492,6 +497,15 @@ export default function TutorDashboardPage() {
             </div>
             {teachingCohorts.isLoading ? (
               <Skeleton className="h-24 w-full" />
+            ) : (teachingCohorts.isError && !teachingCohorts.data) || (lessons.isError && !lessons.data) ? (
+              <QueryError
+                what="your cohorts"
+                onRetry={() => {
+                  void lessons.refetch();
+                  void teachingCohorts.refetch();
+                }}
+                retrying={lessons.isFetching || teachingCohorts.isFetching}
+              />
             ) : (teachingCohorts.data ?? []).length === 0 ? (
               <div className="rounded-2xl border border-dashed border-black/10 p-6 text-center">
                 <p className="text-sm text-[#0F2A1A]/65">No cohorts assigned yet.</p>
@@ -678,6 +692,8 @@ export default function TutorDashboardPage() {
             <h2 className="font-bold text-[#0F2A1A]/85">All lessons</h2>
             {lessons.isLoading ? (
               <Skeleton className="mt-3 h-20 w-full" />
+            ) : lessons.isError && !lessons.data ? (
+              <QueryError className="mt-3" what="your lessons" onRetry={() => void lessons.refetch()} retrying={lessons.isFetching} />
             ) : (lessons.data?.length ?? 0) === 0 ? (
               <EmptyState
                 icon={<CalendarDays size={20} />}

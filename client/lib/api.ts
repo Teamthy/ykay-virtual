@@ -7,6 +7,11 @@
 // the hosted preview, where an absolute localhost URL would hit the visitor's
 // own machine ("Failed to fetch"). Server-side (SSR/SSG) fetches keep an
 // absolute URL because the Next server CAN reach the API directly.
+import { ApiError } from "@/lib/api-error";
+import { isAuthPath, loginWithReturn } from "@/lib/safe-next";
+
+export { ApiError };
+
 export const API_BASE =
   typeof window === "undefined"
     ? process.env.NEXT_PUBLIC_API_URL || "http://localhost:8080/api/v1"
@@ -69,6 +74,20 @@ async function rawFetch(path: string, init?: RequestInit): Promise<Response> {
   }).finally(() => clearTimeout(timer));
 }
 
+let loginRedirectStarted = false;
+
+function redirectToLoginOnce() {
+  if (loginRedirectStarted) return;
+  if (isAuthPath(window.location.pathname)) return;
+  loginRedirectStarted = true;
+  window.location.assign(loginWithReturn());
+}
+
+/** Test hook: lets a test trigger the 401 redirect more than once. */
+export function resetLoginRedirectForTests() {
+  loginRedirectStarted = false;
+}
+
 export async function apiFetch<T>(path: string, init?: RequestInit): Promise<Envelope<T>> {
   const method = (init?.method ?? "GET").toUpperCase();
   const retryable = RETRYABLE_METHODS.has(method) && !init?.signal;
@@ -89,13 +108,17 @@ export async function apiFetch<T>(path: string, init?: RequestInit): Promise<Env
     }
   } catch (e) {
     if (e instanceof DOMException && e.name === "AbortError") {
-      throw new Error("Request timed out. Check your connection.");
+      throw new ApiError("Request timed out. Check your connection.", 0);
     }
     throw e;
   }
 
+  // Session missing/expired on a non-auth call: send the visitor to /login
+  // WITH a return target so they land back here after signing in. Never fire
+  // from an auth page (login -> 401 -> login would loop) and only once per
+  // page load (several queries usually 401 together).
   if (res.status === 401 && typeof window !== "undefined" && !path.startsWith("/auth/")) {
-    window.location.assign("/login");
+    redirectToLoginOnce();
   }
 
   const ct = res.headers.get("content-type") || "";
@@ -103,10 +126,14 @@ export async function apiFetch<T>(path: string, init?: RequestInit): Promise<Env
     const errBody = ct.includes("json")
       ? ((await res.json().catch(() => null)) as ErrorEnvelope | null)
       : null;
-    throw new Error(errBody?.error?.message || `Request failed ${res.status}`);
+    throw new ApiError(
+      errBody?.error?.message || `Request failed ${res.status}`,
+      res.status,
+      errBody?.error?.code,
+    );
   }
   if (!ct.includes("json")) {
-    throw new Error(`Request failed: expected JSON, got ${ct || "unknown"}`);
+    throw new ApiError(`Request failed: expected JSON, got ${ct || "unknown"}`, res.status);
   }
 
   return (await res.json()) as Envelope<T>;
@@ -118,6 +145,6 @@ export async function apiFetchSSR<T>(path: string): Promise<Envelope<T>> {
     headers: { "X-Trace-ID": traceId, "X-Request-ID": traceId },
     next: { revalidate: 300 },
   });
-  if (!res.ok) throw new Error(`SSR fetch failed ${res.status} ${path}`);
+  if (!res.ok) throw new ApiError(`SSR fetch failed ${res.status} ${path}`, res.status);
   return (await res.json()) as Envelope<T>;
 }

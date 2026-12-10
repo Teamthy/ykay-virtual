@@ -79,7 +79,10 @@ func newTestEnv(t *testing.T) *testEnv {
 	}
 }
 
-var fixedTime = time.Date(2026, 8, 11, 12, 0, 0, 0, time.UTC)
+// fixedTime anchors fixtures to "now" (not a literal date): cohorts built from
+// it must still be inside their enrolment window whenever the suite runs. A
+// hard-coded 2026 date made every booking test fail once that term ended.
+var fixedTime = time.Now().UTC().Truncate(time.Hour)
 
 // --- Booking: cohort ---
 

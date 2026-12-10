@@ -103,13 +103,25 @@ services:
       STORAGE_MAX_UPLOAD_BYTES: ${STORAGE_MAX_UPLOAD_BYTES:-10485760}
       STORAGE_ALLOWED_MIME: ${STORAGE_ALLOWED_MIME:-}
       S3_QUARANTINE_BUCKET: ${S3_QUARANTINE_BUCKET:-yk-virtual-quarantine}
-      METRICS_TOKEN: ${METRICS_TOKEN:-}
+      # Mandatory in production (config.Validate) and shared with the
+      # prometheus service, which sends it as the scrape bearer token.
+      METRICS_TOKEN: ${METRICS_TOKEN:?set METRICS_TOKEN (openssl rand -hex 32)}
+      # Shared with the web app: the API trusts the visitor IP the web proxy
+      # forwards only when this matches (per-visitor rate limits / lockouts).
+      BFF_SHARED_SECRET: ${BFF_SHARED_SECRET:-}
+      TRUSTED_PROXY_HOPS: ${TRUSTED_PROXY_HOPS:-}
+      # Object storage is mandatory in production (config.Validate): without
+      # it the API would fall back to LocalStorage under os.TempDir(), which
+      # is ephemeral and not writable in the scratch image — uploads are lost.
       S3_ENDPOINT: ${S3_ENDPOINT:-}
       S3_PUBLIC_BUCKET: ${S3_PUBLIC_BUCKET:-yk-virtual-public}
       S3_PRIVATE_BUCKET: ${S3_PRIVATE_BUCKET:-yk-virtual-private}
       S3_REGION: ${S3_REGION:-us-east-1}
       S3_ACCESS_KEY: ${S3_ACCESS_KEY:-}
       S3_SECRET_KEY: ${S3_SECRET_KEY:-}
+      # Signs timed-exam attempt tickets; mandatory in production so a deploy
+      # does not invalidate in-progress papers (openssl rand -hex 32).
+      CBT_ATTEMPT_SECRET: ${CBT_ATTEMPT_SECRET:-}
     depends_on:
       postgres:
         condition: service_healthy
@@ -158,6 +170,7 @@ services:
     environment:
       # Browser fetches are same-origin via the rewrite; these feed SSR.
       NEXT_PUBLIC_API_URL: ${SITE_URL}/api/v1
+      BFF_SHARED_SECRET: ${BFF_SHARED_SECRET:-}
       NEXT_PUBLIC_SITE_URL: ${SITE_URL}
       API_PROXY_TARGET: http://api:8080
     depends_on:
@@ -175,21 +188,61 @@ services:
     image: postgres:16-alpine
     restart: unless-stopped
     environment:
+      PGHOST: postgres
+      PGUSER: ${POSTGRES_USER:-ykvirtual}
+      PGDATABASE: ${POSTGRES_DB:-ykvirtual}
       PGPASSWORD: ${POSTGRES_PASSWORD}
-    entrypoint: >
-      /bin/sh -c '
-      while true; do
-        ts=$$(date -u +%Y%m%dT%H%M%SZ);
-        out=/backups/yk-virtual-$$ts.dump;
-        if pg_dump -h postgres -U ${POSTGRES_USER:-ykvirtual} -d ${POSTGRES_DB:-ykvirtual} -Fc > $$out && pg_restore --list $$out > /dev/null; then
-          printf "ykv_backup_last_success_timestamp %s\nykv_backup_size_bytes %s\n" \
-            "$$(date +%s)" "$$(stat -c%s $$out)" > /metrics-textfile/ykv_backup.prom;
-        else
-          printf "ykv_backup_last_failure_timestamp %s\n" "$$(date +%s)" > /metrics-textfile/ykv_backup.prom.fail;
-        fi;
-        find /backups -name "yk-virtual-*.dump" -mtime +${BACKUP_RETENTION_DAYS:-14} -delete;
-        sleep ${BACKUP_INTERVAL_HOURS:-24}h;
-      done'
+      BACKUP_INTERVAL_HOURS: ${BACKUP_INTERVAL_HOURS:-24}
+      BACKUP_RETENTION_DAYS: ${BACKUP_RETENTION_DAYS:-14}
+      BACKUP_KEEP_MIN: ${BACKUP_KEEP_MIN:-7}
+    # Data-loss guards (a failed run must never cost us a good dump):
+    #  - dump to <name>.partial, verify the archive (pg_restore --list), and
+    #    only then rename to yk-virtual-<ts>.dump — a file with the final name
+    #    is always a verified dump; a failed/truncated one is removed;
+    #  - prune ONLY after a verified success, so N silent failures cannot age
+    #    out every good dump;
+    #  - always keep the newest BACKUP_KEEP_MIN (default 7) dumps regardless
+    #    of age (protects against clock jumps / long outages).
+    # Failure heartbeat goes to ykv_backup_failure.prom: node-exporter's
+    # textfile collector only reads *.prom, so the old ".prom.fail" name was
+    # never scraped. Metrics are written via temp+rename so a scrape never
+    # sees a half-written file.
+    # The script is a YAML literal block (real newlines); `$$` is compose's
+    # escape for a literal `$`, so all variables are expanded by the shell at
+    # run time from the environment above.
+    entrypoint:
+      - /bin/sh
+      - -c
+      - |
+        while true; do
+          rm -f /backups/*.partial
+          ts=$$(date -u +%Y%m%dT%H%M%SZ)
+          out=/backups/yk-virtual-$$ts.dump
+          tmp=$$out.partial
+          if pg_dump -Fc -f "$$tmp" \
+            && pg_restore --list "$$tmp" > /dev/null \
+            && mv "$$tmp" "$$out"; then
+            printf 'ykv_backup_last_success_timestamp %s\nykv_backup_size_bytes %s\n' \
+              "$$(date +%s)" "$$(stat -c%s "$$out")" > /metrics-textfile/ykv_backup.prom.tmp \
+              && mv /metrics-textfile/ykv_backup.prom.tmp /metrics-textfile/ykv_backup.prom
+            rm -f /metrics-textfile/ykv_backup_failure.prom /metrics-textfile/ykv_backup.prom.fail
+            echo "backup ok: $$out"
+            # Prune: skip the newest $$BACKUP_KEEP_MIN, then delete only what is
+            # also older than the retention window.
+            ls -1t /backups/yk-virtual-*.dump | tail -n +$$((BACKUP_KEEP_MIN + 1)) | while read -r f; do
+              if [ -n "$$(find "$$f" -mtime +"$$BACKUP_RETENTION_DAYS")" ]; then
+                rm -f "$$f"
+                echo "pruned $$f"
+              fi
+            done
+          else
+            rm -f "$$tmp"
+            printf 'ykv_backup_last_failure_timestamp %s\n' "$$(date +%s)" > /metrics-textfile/ykv_backup_failure.prom.tmp \
+              && mv /metrics-textfile/ykv_backup_failure.prom.tmp /metrics-textfile/ykv_backup_failure.prom
+            echo "BACKUP FAILED at $$ts: partial dump removed, nothing pruned" >&2
+          fi
+          sleep $$((BACKUP_INTERVAL_HOURS * 3600))
+        done
     volumes:
       - postgres_data:/var/lib/postgresql/data:ro
       - ./backups:/backups
@@ -199,15 +252,57 @@ services:
   prometheus:
     image: prom/prometheus:v2.53.0
     restart: unless-stopped
-    command:
-      - "--config.file=/etc/prometheus/prometheus.yml"
-      - "--storage.tsdb.retention.time=30d"
+    # The API and worker /metrics endpoints require `Authorization: Bearer
+    # $METRICS_TOKEN` in production (config.Validate makes it mandatory), and
+    # Prometheus does not expand env vars in its config. So the token is
+    # written to a private file at start-up and prometheus.yml references it
+    # via `authorization.credentials_file`. Without this every scrape got a
+    # 401 and YK-VirtualApiDown fired forever (or nobody noticed).
+    environment:
+      METRICS_TOKEN: ${METRICS_TOKEN:?set METRICS_TOKEN (same value the api/worker use)}
+    entrypoint:
+      - /bin/sh
+      - -c
+      - |
+        umask 077
+        printf '%s' "$$METRICS_TOKEN" > /prometheus/.metrics_token
+        exec /bin/prometheus \
+          --config.file=/etc/prometheus/prometheus.yml \
+          --storage.tsdb.path=/prometheus \
+          --storage.tsdb.retention.time=30d
     volumes:
       - ./deploy/prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
       - ./deploy/prometheus/alerts.yml:/etc/prometheus/alerts.yml:ro
       - prometheus_data:/prometheus
     ports:
       - "127.0.0.1:9090:9090" # local only; put auth/ingress in front if exposed
+    depends_on:
+      - alertmanager
+
+  # Alert delivery. Prometheus evaluates deploy/prometheus/alerts.yml and
+  # pushes firing alerts here; Alertmanager groups/dedupes them and notifies
+  # the receivers configured through the ALERT_* variables below. With none
+  # set it runs as a safe no-op (alerts are visible in the UI on :9093 but
+  # nobody is notified — the container logs a loud warning). See
+  # deploy/alertmanager/entrypoint.sh and docs/ENV_VARS.md.
+  alertmanager:
+    image: prom/alertmanager:v0.27.0
+    restart: unless-stopped
+    entrypoint: ["/bin/sh", "/etc/alertmanager/entrypoint.sh"]
+    environment:
+      ALERT_WEBHOOK_URL: ${ALERT_WEBHOOK_URL:-}
+      ALERT_SLACK_WEBHOOK_URL: ${ALERT_SLACK_WEBHOOK_URL:-}
+      ALERT_SLACK_CHANNEL: ${ALERT_SLACK_CHANNEL:-}
+      ALERT_EMAIL_TO: ${ALERT_EMAIL_TO:-}
+      ALERT_EMAIL_FROM: ${ALERT_EMAIL_FROM:-${EMAIL_FROM:-no-reply@ykaycollege.com}}
+      ALERT_SMTP_SMARTHOST: ${ALERT_SMTP_SMARTHOST:-}
+      ALERT_SMTP_USER: ${ALERT_SMTP_USER:-${SMTP_USER:-}}
+      ALERT_SMTP_PASS: ${ALERT_SMTP_PASS:-${SMTP_PASS:-}}
+    volumes:
+      - ./deploy/alertmanager/entrypoint.sh:/etc/alertmanager/entrypoint.sh:ro
+      - alertmanager_data:/alertmanager
+    ports:
+      - "127.0.0.1:9093:9093" # local only (silences / alert status UI)
 
   grafana:
     image: grafana/grafana:11.1.4
@@ -243,4 +338,5 @@ volumes:
   clamav_data:
   redis_data:
   prometheus_data:
+  alertmanager_data:
   grafana_data:

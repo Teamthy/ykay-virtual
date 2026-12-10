@@ -359,6 +359,75 @@ func (r *GradingRepo) Grade(ctx context.Context, submissionID uuid.UUID, score *
 	return nil
 }
 
+func (r *GradingRepo) SubmissionAssignment(ctx context.Context, submissionID uuid.UUID) (uuid.UUID, error) {
+	var id uuid.UUID
+	err := r.db.QueryRowContext(ctx, `SELECT assignment_id FROM submissions WHERE id = $1`, submissionID).Scan(&id)
+	if errors.Is(err, sql.ErrNoRows) {
+		return uuid.Nil, domain.ErrNotFound
+	}
+	if err != nil {
+		return uuid.Nil, fmt.Errorf("submission assignment: %w", err)
+	}
+	return id, nil
+}
+
+func (r *GradingRepo) AssignmentGraders(ctx context.Context, assignmentID uuid.UUID) ([]uuid.UUID, error) {
+	var exists bool
+	if err := r.db.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM assignments WHERE id = $1)`, assignmentID).Scan(&exists); err != nil {
+		return nil, fmt.Errorf("assignment graders: %w", err)
+	}
+	if !exists {
+		return nil, domain.ErrNotFound
+	}
+	rows, err := r.db.QueryContext(ctx, `
+		SELECT tp.user_id FROM assignments a
+		  JOIN cohorts c ON c.id = a.cohort_id
+		  JOIN tutor_profiles tp ON tp.id = c.tutor_profile_id
+		 WHERE a.id = $1
+		UNION
+		SELECT tp.user_id FROM assignments a
+		  JOIN lessons l ON l.id = a.lesson_id
+		  JOIN tutor_profiles tp ON tp.id = l.tutor_profile_id
+		 WHERE a.id = $1
+		UNION
+		SELECT a.created_by FROM assignments a WHERE a.id = $1 AND a.created_by IS NOT NULL`, assignmentID)
+	if err != nil {
+		return nil, fmt.Errorf("assignment graders: %w", err)
+	}
+	defer rows.Close()
+	out := []uuid.UUID{}
+	for rows.Next() {
+		var id uuid.UUID
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		out = append(out, id)
+	}
+	return out, rows.Err()
+}
+
+func (r *GradingRepo) TutorTeachesStudent(ctx context.Context, tutorProfileID, studentProfileID uuid.UUID) (bool, error) {
+	var ok bool
+	err := r.db.QueryRowContext(ctx, `
+		SELECT EXISTS (
+			SELECT 1 FROM cohort_enrollments e JOIN cohorts c ON c.id = e.cohort_id
+			 WHERE c.tutor_profile_id = $1 AND e.student_profile_id = $2 AND e.status = 'CONFIRMED'
+		) OR EXISTS (
+			SELECT 1 FROM private_packages p
+			 WHERE p.tutor_profile_id = $1 AND p.student_profile_id = $2
+		) OR EXISTS (
+			SELECT 1 FROM lessons l JOIN lesson_participants lp ON lp.lesson_id = l.id
+			 WHERE l.tutor_profile_id = $1 AND lp.student_profile_id = $2
+		) OR EXISTS (
+			SELECT 1 FROM learner_assessment_attempts t JOIN learner_assessments a ON a.id = t.assessment_id
+			 WHERE a.tutor_profile_id = $1 AND t.student_profile_id = $2
+		)`, tutorProfileID, studentProfileID).Scan(&ok)
+	if err != nil {
+		return false, fmt.Errorf("tutor teaches student: %w", err)
+	}
+	return ok, nil
+}
+
 var _ learning.GradingRepository = (*GradingRepo)(nil)
 
 // --- Progress reports ---

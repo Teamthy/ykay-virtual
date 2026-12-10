@@ -1,3 +1,4 @@
+import { jsonLd as ldJson } from "@/lib/json-ld";
 import type { Metadata } from "next";
 import { buildMetadata, courseJsonLd, faqJsonLd } from "@/lib/seo";
 import { InnerHero } from "@/components/layout/InnerHero";
@@ -82,11 +83,11 @@ export default async function SubjectPage(props: Props) {
     <main className="container-x py-12">
       <script
         type="application/ld+json"
-        dangerouslySetInnerHTML={{ __html: JSON.stringify(course) }}
+        dangerouslySetInnerHTML={{ __html: ldJson(course) }}
       />
       <script
         type="application/ld+json"
-        dangerouslySetInnerHTML={{ __html: JSON.stringify(faqs) }}
+        dangerouslySetInnerHTML={{ __html: ldJson(faqs) }}
       />
 
       <InnerHero variant="centered" cover="/hero/subjects.jpg">

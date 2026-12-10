@@ -731,6 +731,11 @@ func (s *BookingService) ExpireStalePendingEnrollments(ctx context.Context, olde
 				if !cancelled {
 					continue
 				}
+				// M5: the cancelled order's coupon use goes back to the pool
+				// (a late payment re-claims it in settleSuccessInUOW).
+				if err := ReleaseCouponForOrder(ctx, uow.Coupons(), order.ID); err != nil {
+					return expired, err
+				}
 			}
 		}
 		if err := uow.Enrollments().UpdateStatus(ctx, e.ID, booking.EnrollmentCancelled); err != nil {

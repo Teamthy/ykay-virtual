@@ -1,6 +1,7 @@
 "use client";
 
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { toast } from "sonner";
 import { useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
@@ -138,6 +139,8 @@ function Dossier({
       qc.invalidateQueries({ queryKey: ["admin", "vetting"] });
       onChanged();
     },
+    onError: (e) =>
+      toast.error(e instanceof Error ? e.message : "Could not apply that action"),
   });
 
   const [rejecting, setRejecting] = useState<{ docId: string; name: string } | null>(null);
@@ -152,6 +155,8 @@ function Dossier({
       qc.invalidateQueries({ queryKey: ["admin", "vetting"] });
       onChanged();
     },
+    onError: (e) =>
+      toast.error(e instanceof Error ? e.message : "Could not change the tutor's visibility"),
   });
 
   const reviewDoc = useMutation({
@@ -162,6 +167,8 @@ function Dossier({
       qc.invalidateQueries({ queryKey: ["admin", "vetting"] });
       onChanged();
     },
+    onError: (e) =>
+      toast.error(e instanceof Error ? e.message : "Could not review the document"),
   });
 
   const p = detail.profile;

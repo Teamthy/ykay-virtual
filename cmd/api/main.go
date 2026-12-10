@@ -164,6 +164,9 @@ func main() {
 	if err := cfg.Validate(); err != nil {
 		logx.Fatal("config invalid", "error", err)
 	}
+	for _, warning := range cfg.ProductionWarnings() {
+		slog.Error("PRODUCTION CONFIG INCOMPLETE", "detail", warning)
+	}
 	if !notification.EmailDeliveryConfigured() {
 		slog.Error("EMAIL DELIVERY NOT CONFIGURED — login codes, verification links, receipts and admin MFA emails will NOT reach users. Set RESEND_API_KEY (recommended) or SMTP_HOST/SMTP_USER/SMTP_PASS/EMAIL_FROM.")
 	} else {
@@ -298,6 +301,10 @@ func main() {
 	// (profileAuthz is created after the services block)
 	_ = dashSvc
 	plusTeamsSvc := service.NewPlusTeamsService(repos.PlusTeams, audit).WithUsers(repos.Users).
+		WithMemberCheck(func(ctx context.Context, institutionID, userID uuid.UUID) bool {
+			_, err := repos.Institutions.GetMembership(ctx, institutionID, userID)
+			return err == nil
+		}).
 		WithManagerCheck(func(ctx context.Context, actorUserID, institutionID uuid.UUID, isAdmin bool) error {
 			if isAdmin {
 				return nil
@@ -312,7 +319,7 @@ func main() {
 			return nil
 		})
 	// CBT practice exams: tutor-authored papers + timed student attempts.
-	examSvc := service.NewPracticeExamService(repos.Exams, repos.Enrollments).WithPlus(plusSvc)
+	examSvc := service.NewPracticeExamService(repos.Exams, repos.Enrollments).WithPlus(plusSvc).WithCohorts(repos.Cohorts)
 	// Shared CBT practice bank (000072): embedded CSV seeds the bank on first
 	// boot only (idempotent — admins can curate afterwards without the seed
 	// re-adding anything).
@@ -429,14 +436,18 @@ func main() {
 				return repos.Students.FindByUserID(ctx, userID)
 			},
 			func(ctx context.Context, cohortID, studentProfileID uuid.UUID) (bool, error) {
-				_, err := repos.Enrollments.GetByCohortAndStudent(ctx, cohortID, studentProfileID)
+				e, err := repos.Enrollments.GetByCohortAndStudent(ctx, cohortID, studentProfileID)
 				if err != nil {
 					if errors.Is(err, domain.ErrNotFound) {
 						return false, nil
 					}
 					return false, err
 				}
-				return true, nil
+				// Only a PAID (confirmed) seat unlocks class content. A
+				// PENDING row exists before any payment and a CANCELLED /
+				// REFUNDED row outlives the checkout, so "row exists" let
+				// anyone read recordings and materials without paying.
+				return e.Status == booking.EnrollmentConfirmed, nil
 			},
 		)
 	portalSvc := service.NewPortalService(repos.Availability, repos.Assignments, repos.Submissions,
@@ -474,6 +485,9 @@ func main() {
 		WithLeads(repos.Leads)
 	adminSvc.WithUsers(repos.Users, repos.Roles)
 	adminSvc.WithAuditLogs(repos.AuditRepo)
+	// A tutor assigned after families have already paid: create the missing
+	// escrow holds now rather than waiting for the worker sweep.
+	adminSvc.WithEscrowBackfill(paymentSvc.BackfillEscrowHoldsForCohort)
 	learningSvc := service.NewLearningService(repos.Learning, repos.Grading, repos.ProgressReports,
 		repos.Assignments, audit).WithNotifications(messagingSvc).
 		WithScope(repos.CohortRepo, repos.TutorSubjects).
@@ -578,7 +592,7 @@ func main() {
 		Recommendations: httpapi.NewRecommendationHandler(
 			service.NewRecommendationService(repos.Cohorts, repos.ProgrammeRepo, repos.TutorRepo, repos.Students)),
 		Content: httpapi.NewContentHandler(contentSvc),
-		Auth: httpapi.NewAuthHandlerWithCookieDomain(authSvc, cfg.Environment == "production", cfg.SiteURL, cfg.CookieDomain, googleAuth).
+		Auth: httpapi.NewAuthHandlerWithCookieDomain(authSvc, cfg.IsProduction(), cfg.SiteURL, cfg.CookieDomain, googleAuth).
 			WithCollege(collegeAuth),
 		SessionContext:    httpapi.NewSessionContextHandler(repos.Students, repos.Vetting),
 		Admin:             adminHandler,
@@ -724,7 +738,16 @@ func setupRepositories(ctx context.Context, cfg config.Config) (*Repositories, f
 			// database means the service must not serve stale/empty data.
 			logx.Fatal("storage init failed", "error", err)
 		}
-		slog.Warn("postgres unavailable — using in-memory store (dev mode)")
+		// Outside production the in-memory fallback is opt-in
+		// (cfg.AllowMemoryStore): on by default only for local dev/test, so
+		// a staging box with real users fails loudly instead of silently
+		// running from RAM and losing everything on restart.
+		if !cfg.AllowMemoryStore() {
+			logx.Fatal("postgres unavailable and the in-memory fallback is not allowed for this environment",
+				"environment", cfg.Environment, "error", err,
+				"hint", "fix DATABASE_URL / start Postgres, or set ALLOW_MEMORY_STORE=true to run with a throw-away in-memory store (ALL DATA IS LOST ON RESTART; never for real users)")
+		}
+		slog.Warn("postgres unavailable — using in-memory store (dev mode; data is lost on restart)")
 		store := memory.NewMemoryStore()
 		store.Roles.Seed() // mirror migration 000001 role inserts
 		// Exam-hub parity: the memory learning store resolves a learner's

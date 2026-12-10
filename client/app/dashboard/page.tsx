@@ -1,6 +1,7 @@
 "use client";
 
 import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { formatInTimeZone, localDateInputValue } from "@/lib/format";
 import Link from "next/link";
 import { useEffect, useState } from "react";
 import { apiFetch } from "@/lib/api";
@@ -38,6 +39,7 @@ import { DigestPrefsToggle } from "@/features/learning/DigestPrefsToggle";
 import { DashboardPage } from "@/components/dashboard/DashboardPage";
 import { DashHero, SideCard } from "@/components/dashboard/DashHero";
 import { CircleHelp } from "lucide-react";
+import { QueryError } from "@/components/ui/query-error";
 
 // Parent portal — bookings-style family dashboard. Sidebar nav + sections:
 // Overview (KPIs + next lesson) · Bookings (status-filtered lessons) ·
@@ -73,6 +75,19 @@ const NAV = [
 ] as const;
 
 const BOOKING_TABS = ["All", "Upcoming", "Completed", "Cancelled"] as const;
+
+// Lesson time rendered IN the lesson's own timezone, so the zone label
+// beside it is the zone the time is actually in.
+function lessonWhen(startAt: string, timezone?: string | null): string {
+  const { text, zoneLabel } = formatInTimeZone(startAt, timezone, {
+    weekday: "short",
+    day: "numeric",
+    month: "short",
+    hour: "2-digit",
+    minute: "2-digit",
+  });
+  return zoneLabel ? `${text} · ${zoneLabel}` : text;
+}
 
 export default function ParentDashboardPage() {
   const { user } = useSession();
@@ -298,7 +313,7 @@ export default function ParentDashboardPage() {
                         <p className="text-xs font-bold uppercase tracking-wide text-[#0F2A1A]/65">Next lesson</p>
                         <p className="font-bold text-[#0F2A1A]/85">{nextLesson.title}</p>
                         <p className="text-xs text-[#0F2A1A]/65">
-                          {new Date(nextLesson.start_at).toLocaleString([], { weekday: "short", day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" })} · {nextLesson.timezone}
+                          {lessonWhen(nextLesson.start_at, nextLesson.timezone)}
                         </p>
                       </div>
                     </div>
@@ -309,6 +324,8 @@ export default function ParentDashboardPage() {
                     )}
                   </div>
                 </div>
+              ) : lessons.isError && !lessons.data ? (
+                <QueryError what="your lessons" onRetry={() => void lessons.refetch()} retrying={lessons.isFetching} />
               ) : (
                 <EmptyState
                   icon={<CalendarDays size={20} />}
@@ -373,6 +390,8 @@ export default function ParentDashboardPage() {
                 <p className="text-sm text-[#0F2A1A]/65">Link a learner to see their schedule.</p>
               ) : lessons.isLoading ? (
                 <div className="space-y-3"><Skeleton className="h-24 w-full" /><Skeleton className="h-24 w-full" /></div>
+              ) : lessons.isError && !lessons.data ? (
+                <QueryError what="your bookings" onRetry={() => void lessons.refetch()} retrying={lessons.isFetching} />
               ) : filtered.length === 0 ? (
                 <EmptyState
                   icon={<CalendarDays size={20} />}
@@ -391,7 +410,7 @@ export default function ParentDashboardPage() {
                           <div>
                             <p className="font-bold text-[#0F2A1A]/85">{l.title}</p>
                             <p className="text-xs text-[#0F2A1A]/65">
-                              {new Date(l.start_at).toLocaleString([], { weekday: "short", day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" })} · {l.timezone}
+                              {lessonWhen(l.start_at, l.timezone)}
                             </p>
                           </div>
                         </div>
@@ -417,6 +436,8 @@ export default function ParentDashboardPage() {
               <h2 className="font-bold text-[#0F2A1A]/85">Payments &amp; receipts</h2>
               {orders.isLoading ? (
                 <Skeleton className="h-16 w-full mt-4" />
+              ) : orders.isError && !orders.data ? (
+                <QueryError className="mt-4" what="your payments" onRetry={() => void orders.refetch()} retrying={orders.isFetching} />
               ) : (orders.data?.length ?? 0) === 0 ? (
                 <EmptyState
                   icon={<ReceiptText size={20} />}
@@ -474,6 +495,8 @@ export default function ParentDashboardPage() {
                 <h2 className="font-bold text-[#0F2A1A]/85">Progress reports</h2>
                 {reports.isLoading ? (
                   <Skeleton className="mt-3 h-24 w-full" />
+                ) : reports.isError && !reports.data ? (
+                  <QueryError className="mt-3" what="progress reports" onRetry={() => void reports.refetch()} retrying={reports.isFetching} />
                 ) : (reports.data ?? []).length === 0 ? (
                   <p className="mt-3 text-sm text-[#0F2A1A]/65 rounded-xl border border-dashed border-black/10 p-6 text-center">
                     No progress reports yet — your tutor shares them here after lessons begin.
@@ -516,6 +539,8 @@ export default function ParentDashboardPage() {
               </div>
               {learners.isLoading ? (
                 <Skeleton className="mt-4 h-20 w-full" />
+              ) : learners.isError && !learners.data ? (
+                <QueryError className="mt-4" what="your learners" onRetry={() => void learners.refetch()} retrying={learners.isFetching} />
               ) : (learners.data ?? []).length === 0 ? (
                 <EmptyState
                   icon={<Users size={20} />}
@@ -600,7 +625,7 @@ export default function ParentDashboardPage() {
               <span className="mb-1.5 block text-xs font-bold uppercase tracking-wide text-[#0F2A1A]/65">Date of birth</span>
               <input
                 type="date"
-                max={new Date().toISOString().split("T")[0]}
+                max={localDateInputValue()}
                 value={addForm.date_of_birth}
                 onChange={(e) => setAddForm({ ...addForm, date_of_birth: e.target.value })}
                 className="w-full rounded-xl border border-black/10 px-4 py-2.5 text-sm focus:border-[#D6FF57] focus:outline-none focus:ring-2 focus:ring-[#D6FF57]/30"

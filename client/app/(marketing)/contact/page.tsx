@@ -3,6 +3,7 @@
 import { useState } from "react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
+import { createSupportTicket } from "@/features/leads/api";
 import { PageHero } from "@/components/layout/PageHero";
 
 // Contact / support - creates a real support ticket (POST /support/tickets)
@@ -40,26 +41,18 @@ export default function ContactPage() {
     }
     setBusy(true);
     try {
-      const res = await fetch(
-        `${process.env.NEXT_PUBLIC_API_URL || "http://localhost:8080/api/v1"}/support/tickets`,
-        {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            email,
-            subject: `[${category}] ${enquirySubject || "General enquiry"}`,
-            message: `${name ? "Name: " + name + "\n" : ""}${phone ? "Phone: " + phone + "\n" : ""}${learnerLevel ? "Learner level: " + learnerLevel + "\n" : ""}${message}`,
-          }),
-        },
-      );
-      if (!res.ok) throw new Error("failed");
+      await createSupportTicket({
+        email,
+        subject: `[${category}] ${enquirySubject || "General enquiry"}`,
+        message: `${name ? "Name: " + name + "\n" : ""}${phone ? "Phone: " + phone + "\n" : ""}${learnerLevel ? "Learner level: " + learnerLevel + "\n" : ""}${message}`,
+      });
       setSent(true);
       toast.success("Message sent", {
         description: "Our team typically responds within one business day.",
       });
-    } catch {
+    } catch (e) {
       toast.error("Could not send your message", {
-        description: "Please try again in a moment.",
+        description: e instanceof Error && e.message ? e.message : "Please try again in a moment.",
       });
     } finally {
       setBusy(false);

@@ -69,8 +69,18 @@ func (m *ChatMemory) ListThreadsByUser(_ context.Context, userID uuid.UUID) ([]c
 		}
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].UpdatedAt.After(out[j].UpdatedAt) })
+	if len(out) > chatMaxThreadsPerUser {
+		out = out[:chatMaxThreadsPerUser]
+	}
 	return out, nil
 }
+
+// Caps mirror the Postgres ChatRepo LIMITs (most recent N).
+const (
+	chatMaxThreadsPerUser    = 200
+	chatMaxThreadsAdmin      = 500
+	chatMaxMessagesPerThread = 500
+)
 
 func (m *ChatMemory) AddMessage(_ context.Context, msg *chat.Message) error {
 	m.mu.Lock()
@@ -91,8 +101,12 @@ func (m *ChatMemory) AddMessage(_ context.Context, msg *chat.Message) error {
 func (m *ChatMemory) ListMessages(_ context.Context, threadID uuid.UUID) ([]chat.Message, error) {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
-	out := make([]chat.Message, len(m.messages[threadID]))
-	copy(out, m.messages[threadID])
+	all := m.messages[threadID]
+	if len(all) > chatMaxMessagesPerThread {
+		all = all[len(all)-chatMaxMessagesPerThread:] // most recent N, oldest first
+	}
+	out := make([]chat.Message, len(all))
+	copy(out, all)
 	return out, nil
 }
 
@@ -104,6 +118,9 @@ func (m *ChatMemory) ListAllThreads(_ context.Context) ([]chat.Thread, error) {
 		out = append(out, *t)
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].UpdatedAt.After(out[j].UpdatedAt) })
+	if len(out) > chatMaxThreadsAdmin {
+		out = out[:chatMaxThreadsAdmin]
+	}
 	return out, nil
 }
 

@@ -1,6 +1,7 @@
 "use client";
 
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { toast } from "sonner";
 import { useState } from "react";
 import { Video } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -22,6 +23,8 @@ function Row({ item }: { item: LibraryItem }) {
       qc.invalidateQueries({ queryKey: ["admin", "library"] });
       setEditing(false);
     },
+    onError: (e) =>
+      toast.error(e instanceof Error ? e.message : "Could not save the library item"),
   });
 
   const toggle = (key: "visible" | "featured") =>

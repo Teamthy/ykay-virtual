@@ -66,8 +66,8 @@ deploy: ## One-command production deploy (docker compose + migrate + health)
 backup: ## Manual database backup (custom format)
 	bash scripts/backup.sh
 
-restore: ## Restore a backup: make restore DUMP=backups/yk-virtual-<ts>.dump
-	bash scripts/restore.sh "$(DUMP)"
+restore: ## Restore a backup: make restore DUMP=backups/yk-virtual-<ts>.dump TARGET=postgres://… (TARGET is required; never defaults to DATABASE_URL)
+	bash scripts/restore.sh "$(DUMP)" $(if $(TARGET),"$(TARGET)",)
 
 drill: ## Automated backup/restore drill (G3.4): make drill [DEEP=1]
 	bash scripts/dr-drill.sh $(if $(DEEP),--deep,)

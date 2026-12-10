@@ -4,6 +4,7 @@ import (
 	"context"
 	"testing"
 
+	"ykay-virtual/internal/domain"
 	"ykay-virtual/internal/repository/memory"
 
 	"github.com/google/uuid"
@@ -30,13 +31,16 @@ func TestPlusTeams_AllocationAndSeats(t *testing.T) {
 	admin := uuid.New()
 
 	// Default: zero allocation.
-	a, err := svc.GetAllocation(ctx, inst)
+	a, err := svc.GetAllocation(ctx, admin, inst, false)
 	require.NoError(t, err)
 	assert.Equal(t, 0, a.TotalSeats)
 	assert.Equal(t, 0, a.UsedSeats)
 
 	// Set capacity 2.
-	a, err = svc.SetSeats(ctx, admin, inst, false, 2)
+	// A manager cannot grant their own institution capacity.
+	_, err = svc.SetSeats(ctx, admin, inst, false, 2)
+	require.ErrorIs(t, err, domain.ErrForbidden)
+	a, err = svc.SetSeats(ctx, admin, inst, true, 2)
 	require.NoError(t, err)
 	assert.Equal(t, 2, a.TotalSeats)
 
@@ -61,6 +65,6 @@ func TestPlusTeams_AllocationAndSeats(t *testing.T) {
 	require.NoError(t, err)
 
 	// Allocation reflects usage.
-	a, _ = svc.GetAllocation(ctx, inst)
+	a, _ = svc.GetAllocation(ctx, admin, inst, false)
 	assert.Equal(t, 2, a.UsedSeats)
 }

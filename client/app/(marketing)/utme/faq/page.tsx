@@ -1,20 +1,25 @@
+import { jsonLd as ldJson } from "@/lib/json-ld";
 import type { Metadata } from "next";
 import Link from "next/link";
 import { buildMetadata, breadcrumbJsonLd, faqJsonLd } from "@/lib/seo";
+import { utmeLabel } from "@/lib/exam-year";
 import { PageHero } from "@/components/layout/PageHero";
 import { ArrowRight } from "lucide-react";
 
 export const revalidate = 600;
 
-export const metadata: Metadata = buildMetadata({
-  title: "UTME 2026 FAQ - YK-Virtual Prep | YK-Virtual",
-  description:
-    "Frequently asked questions about YK-Virtual UTME 2026 prep: lessons, schedules, instalments, scholarships, exam boards and more.",
-  path: "/utme-2026/faq",
-  noIndex: true,
-});
+export function generateMetadata(): Metadata {
+  const utme = utmeLabel();
+  return buildMetadata({
+    title: `${utme} FAQ - YK-Virtual Prep | YK-Virtual`,
+    description: `Frequently asked questions about YK-Virtual ${utme} prep: lessons, schedules, instalments, scholarships, exam boards and more.`,
+    path: "/utme/faq",
+    noIndex: true,
+  });
+}
 
-const FAQS = [
+// Built per render so the cycle year follows the calendar (lib/exam-year).
+const buildFaqs = (utme: string) => [
   {
     question: "What other subjects do you offer?",
     answer:
@@ -28,7 +33,7 @@ const FAQS = [
   {
     question: "When are the live lessons?",
     answer:
-      "The 2026 session has ended. Check the live cohorts catalogue or ask an advisor for the next published timetable and the availability of recordings.",
+      `Timetables are published per intake. Check the live cohorts catalogue or ask an advisor for the current ${utme} timetable and the availability of recordings.`,
   },
   {
     question: "How can I be sure that each student gets enough attention?",
@@ -43,7 +48,7 @@ const FAQS = [
   {
     question: "What exam boards do the courses cover?",
     answer:
-      "The UTME 2026 prep is built for JAMB. We also run prep for WAEC, NECO, IGCSE, GCSE, BECE, 11+, Common Entrance and SAT - see the entrance exam page.",
+      `The ${utme} prep is built for JAMB. We also run prep for WAEC, NECO, IGCSE, GCSE, BECE, 11+, Common Entrance and SAT - see the entrance exam page.`,
   },
   {
     question: "Are there any special requirements for enrolling?",
@@ -58,31 +63,33 @@ const FAQS = [
 ];
 
 export default function UtmeFaqPage() {
+  const utme = utmeLabel();
+  const FAQS = buildFaqs(utme);
   const breadcrumb = breadcrumbJsonLd([
     { name: "Home", item: "https://virtual.ykaycollege.com/" },
-    { name: "UTME 2026", item: "https://virtual.ykaycollege.com/utme-2026" },
-    { name: "FAQ", item: "https://virtual.ykaycollege.com/utme-2026/faq" },
+    { name: utme, item: "https://virtual.ykaycollege.com/utme" },
+    { name: "FAQ", item: "https://virtual.ykaycollege.com/utme/faq" },
   ]);
   const faq = faqJsonLd(FAQS);
 
   return (
     <main className="min-h-screen bg-[#F9F6ED]">
-      <script type="application/ld+json" dangerouslySetInnerHTML={{ __html: JSON.stringify(breadcrumb) }} />
-      <script type="application/ld+json" dangerouslySetInnerHTML={{ __html: JSON.stringify(faq) }} />
+      <script type="application/ld+json" dangerouslySetInnerHTML={{ __html: ldJson(breadcrumb) }} />
+      <script type="application/ld+json" dangerouslySetInnerHTML={{ __html: ldJson(faq) }} />
       <PageHero
         cover="/hero/utme.jpg"
         eyebrow="UTME / questions answered"
         title="Good questions make a better plan."
         subtitle="How lessons, mocks and mentoring work — and what you should confirm before choosing your next intake."
-        crumbs={[{ name: "Home", href: "/" }, { name: "UTME 2026", href: "/utme-2026" }, { name: "FAQs" }]}
-        ctas={[{ label: "See the packages", href: "/utme-2026/pricing", primary: true }]}
+        crumbs={[{ name: "Home", href: "/" }, { name: utme, href: "/utme" }, { name: "FAQs" }]}
+        ctas={[{ label: "See the packages", href: "/utme/pricing", primary: true }]}
       />
       <section className="w-full py-14 lg:py-20">
         <div className="container-x grid items-start gap-10 lg:grid-cols-[0.7fr_1.3fr] lg:gap-20">
           <div className="lg:sticky lg:top-28">
             <p className="text-[11px] font-bold uppercase tracking-[0.2em] text-[#0F2A1A]/65">Before you begin</p>
             <h2 className="mt-3 max-w-[17ch] font-display text-[clamp(2rem,3vw,3rem)] uppercase text-[#0F2A1A]">Everything you need to know.</h2>
-            <p className="mt-4 max-w-[40ch] text-[14px] leading-relaxed text-[#0F2A1A]/70">The 2026 sitting has passed. Ask an advisor about the next intake, fee and timetable rather than relying on last year&apos;s dates.</p>
+            <p className="mt-4 max-w-[40ch] text-[14px] leading-relaxed text-[#0F2A1A]/70">Intakes run towards each year&apos;s sitting. Ask an advisor about the current {utme} intake, fee and timetable rather than relying on last year&apos;s dates.</p>
             <Link href="/contact" className="mt-6 inline-flex items-center gap-2 rounded-full bg-[#0F2A1A] px-5 py-3 text-[12px] font-bold text-white hover:bg-[#194732]">Talk to an advisor <ArrowRight size={14} /></Link>
           </div>
           <div className="space-y-3">

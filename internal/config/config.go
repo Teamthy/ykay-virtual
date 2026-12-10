@@ -67,9 +67,10 @@ type Config struct {
 	CollegeSSOSecret string
 
 	// CBTAttemptSecret signs the stateless practice-bank attempt tickets
-	// (paper draw → grade binding: student, ids, deadline). Optional: when
-	// empty a random per-boot key is used (tickets die on restart). Set it
-	// to survive restarts / share across instances.
+	// (paper draw → grade binding: student, ids, deadline). Optional outside
+	// production: when empty a random per-boot key is used (tickets die on
+	// restart). REQUIRED in production (see Validate) so tickets survive
+	// deploys/restarts and are shared across instances.
 	CBTAttemptSecret string
 	// SeedDemoData enables fixture accounts/catalogue only for explicit local development.
 	// It must never be enabled in production.
@@ -81,6 +82,37 @@ type Config struct {
 func (c Config) IsProduction() bool {
 	switch strings.ToLower(strings.TrimSpace(c.Environment)) {
 	case "production", "prod":
+		return true
+	default:
+		return false
+	}
+}
+
+// AllowMemoryStore reports whether cmd/api may fall back to the throw-away
+// in-memory store when PostgreSQL is unreachable at boot.
+//
+//   - production: never (ALLOW_MEMORY_STORE cannot override it);
+//   - ALLOW_MEMORY_STORE=true|false set explicitly: that value;
+//   - unset: true only for local/dev/test environments, so `go run ./cmd/api`
+//     and the e2e scripts keep working without a database.
+//
+// Everything else — notably "staging", a real box with real users — must
+// fail at boot rather than silently run from RAM and lose all data on the
+// next restart. (The old rule was "anything that is not exactly production".)
+func (c Config) AllowMemoryStore() bool {
+	if c.IsProduction() {
+		return false
+	}
+	if v, ok := os.LookupEnv("ALLOW_MEMORY_STORE"); ok && strings.TrimSpace(v) != "" {
+		switch strings.ToLower(strings.TrimSpace(v)) {
+		case "true", "1", "yes", "on":
+			return true
+		default:
+			return false // fail closed on false/0/typos
+		}
+	}
+	switch strings.ToLower(strings.TrimSpace(c.Environment)) {
+	case "", "development", "dev", "local", "test":
 		return true
 	default:
 		return false
@@ -235,8 +267,46 @@ func (c Config) Validate() error {
 	if c.CollegeSSOSecret != "" && len(c.CollegeSSOSecret) < 32 {
 		return errors.New("production: COLLEGE_SSO_SECRET must be at least 32 characters")
 	}
-	if c.CBTAttemptSecret != "" && len(c.CBTAttemptSecret) < 32 {
+	// CBT_ATTEMPT_SECRET is REQUIRED in production. Without it cmd/api signs
+	// attempt tickets with a random per-boot key, so every deploy/restart
+	// (and every second instance) invalidates the papers of students who are
+	// mid-way through a timed exam.
+	//
+	// A MISSING value is reported by ProductionWarnings rather than refused
+	// here, unless STRICT_PRODUCTION_CONFIG=true: existing deployments ran
+	// without it, and refusing to boot would take the whole API down on the
+	// first deploy of this check. A value that is SET but weak is always fatal.
+	if strings.TrimSpace(c.CBTAttemptSecret) == "" {
+		if strictProductionConfig() {
+			return errors.New("production: CBT_ATTEMPT_SECRET must be set (32+ chars, e.g. `openssl rand -hex 32`); " +
+				"without it in-progress timed exam papers are invalidated on every deploy/restart")
+		}
+	} else if len(c.CBTAttemptSecret) < 32 {
 		return errors.New("production: CBT_ATTEMPT_SECRET must be at least 32 characters")
+	}
+	if isPlaceholder(c.CBTAttemptSecret) {
+		return errors.New("production: CBT_ATTEMPT_SECRET is still the template placeholder (CHANGE_ME…) — generate a real secret")
+	}
+	// Object storage is REQUIRED in production. Without S3_ENDPOINT cmd/api
+	// silently falls back to LocalStorage under os.TempDir(): ephemeral on
+	// every PaaS, not shared between instances, and not even writable in the
+	// scratch release image — uploads (vetting documents, lesson materials)
+	// are accepted and then lost. Fail at boot instead.
+	for _, kv := range []struct{ env, val string }{
+		{"S3_ENDPOINT", c.S3Endpoint},
+		{"S3_ACCESS_KEY", c.S3AccessKey},
+		{"S3_SECRET_KEY", c.S3SecretKey},
+	} {
+		if strings.TrimSpace(kv.val) == "" {
+			if !strictProductionConfig() {
+				continue // reported by ProductionWarnings
+			}
+			return fmt.Errorf("production: %s must be set — S3-compatible object storage (S3_ENDPOINT, S3_ACCESS_KEY, "+
+				"S3_SECRET_KEY, buckets) is required; the local-disk fallback loses uploads", kv.env)
+		}
+		if isPlaceholder(kv.val) {
+			return fmt.Errorf("production: %s is still the template placeholder (CHANGE_ME…)", kv.env)
+		}
 	}
 	if c.CollegeAPIURL != "" && !strings.HasPrefix(c.CollegeAPIURL, "https://") {
 		return errors.New("production: COLLEGE_API_URL must be https (the shared secret and session tokens cross the network)")
@@ -251,6 +321,53 @@ func (c Config) Validate() error {
 	// Google OAuth is OPTIONAL: the login buttons degrade gracefully when
 	// creds are absent, so missing creds must not block a production deploy.
 	return nil
+}
+
+// isPlaceholder reports whether v is an unedited value copied from
+// .env.production.example / deploy/oci/env.production.template, which mark
+// every secret the operator must replace with "CHANGE_ME".
+// strictProductionConfig turns the production WARNINGS below into boot
+// failures. Set STRICT_PRODUCTION_CONFIG=true once the deployment has every
+// value, so a later misconfiguration cannot boot quietly.
+func strictProductionConfig() bool {
+	return strings.EqualFold(strings.TrimSpace(os.Getenv("STRICT_PRODUCTION_CONFIG")), "true")
+}
+
+// ProductionWarnings lists production settings that are missing but were not
+// refused by Validate (see STRICT_PRODUCTION_CONFIG). cmd/api logs each one at
+// ERROR level on every boot so the gap is visible until it is fixed.
+func (c Config) ProductionWarnings() []string {
+	if !c.IsProduction() {
+		return nil
+	}
+	var out []string
+	if strings.TrimSpace(c.CBTAttemptSecret) == "" {
+		out = append(out, "CBT_ATTEMPT_SECRET is not set: timed exam tickets use a per-boot key, so every deploy "+
+			"or restart invalidates papers in progress. Set a 32+ char secret (openssl rand -hex 32).")
+	}
+	var missing []string
+	for _, kv := range []struct{ env, val string }{
+		{"S3_ENDPOINT", c.S3Endpoint},
+		{"S3_ACCESS_KEY", c.S3AccessKey},
+		{"S3_SECRET_KEY", c.S3SecretKey},
+	} {
+		if strings.TrimSpace(kv.val) == "" {
+			missing = append(missing, kv.env)
+		}
+	}
+	if len(missing) > 0 {
+		out = append(out, strings.Join(missing, ", ")+" not set: uploads fall back to local disk, which is "+
+			"ephemeral on a PaaS — uploaded files are LOST on the next deploy. Configure S3-compatible storage.")
+	}
+	if len(strings.TrimSpace(os.Getenv("BFF_SHARED_SECRET"))) < 16 {
+		out = append(out, "BFF_SHARED_SECRET is not set (16+ chars, same value on the web app): per-IP rate "+
+			"limits cannot see web visitors' real addresses.")
+	}
+	return out
+}
+
+func isPlaceholder(v string) bool {
+	return strings.Contains(strings.ToUpper(v), "CHANGE_ME")
 }
 
 func getEnv(key, fallback string) string {
@@ -269,4 +386,13 @@ func getEnvInt(key string, fallback int) int {
 		}
 	}
 	return fallback
+}
+
+// EnvIsProduction reports whether the process environment names production.
+// Call sites that have no Config (cookie flags, provider guards) must use
+// this rather than comparing ENVIRONMENT to the literal "production": the
+// "prod" alias is accepted by Validate, and a missed alias silently turned
+// off Secure cookies and production-only safety checks.
+func EnvIsProduction() bool {
+	return Config{Environment: os.Getenv("ENVIRONMENT")}.IsProduction()
 }

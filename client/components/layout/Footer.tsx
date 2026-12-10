@@ -1,4 +1,5 @@
 import Link from "next/link";
+import { currentYear, utmeLabel } from "@/lib/exam-year";
 import { Logo } from "./Logo";
 import { ArrowRight } from "lucide-react";
 
@@ -6,7 +7,13 @@ const PRODUCTS = [
   { href: "/cohorts", label: "Group Cohorts" },
   { href: "/private-tuition", label: "Private Tuition" },
   { href: "/online-classes", label: "Online Classes" },
-  { href: "/utme-2026", label: "UTME 2026 Prep" },
+  {
+    href: "/utme",
+    // Getter: read at render so the cycle year follows the calendar.
+    get label() {
+      return `${utmeLabel()} Prep`;
+    },
+  },
   { href: "/exam-prep", label: "Exam Prep" },
   { href: "/cbt", label: "CBT Practice" },
   { href: "/plus", label: "YK-Virtual Plus" },
@@ -113,7 +120,7 @@ export function Footer() {
             </div>
 
             <div className="mt-8 flex flex-wrap items-center justify-between gap-3 border-t border-black/10 pt-5">
-              <p className="text-[11px] text-[#0F2A1A]/65">© 2026 YK-Virtual · British & Nigerian curricula · All rights reserved</p>
+              <p className="text-[11px] text-[#0F2A1A]/65">© {currentYear()} YK-Virtual · British & Nigerian curricula · All rights reserved</p>
               <div className="flex gap-4 text-[11px] text-[#0F2A1A]/65">
                 <Link href="/privacy" className="hover:text-[#0F2A1A] hover:underline">Privacy</Link>
                 <Link href="/terms" className="hover:text-[#0F2A1A] hover:underline">Terms</Link>

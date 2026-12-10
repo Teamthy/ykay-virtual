@@ -384,7 +384,7 @@ test("page sweep: every public surface renders (no application errors)", async (
     "/online-classes",
     "/digital-skills",
     "/entrance-exam",
-    "/utme-2026",
+    "/utme",
     "/success-stories",
     "/download",
     "/login",

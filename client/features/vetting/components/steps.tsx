@@ -40,6 +40,21 @@ const profileSchema = z.object({
   accepts_in_person: z.boolean(),
 });
 
+/** Shown when the applicant's server-side profile could not be loaded. */
+export function ApplicationLoadError({ onRetry }: { onRetry: () => void }) {
+  return (
+    <main className="container-x py-20 text-center" role="alert">
+      <p className="font-semibold text-[#0F2A1A]">We couldn&apos;t load your application</p>
+      <p className="mt-2 text-sm text-[#0F2A1A]/65">
+        Check your connection and try again - nothing you entered has been lost.
+      </p>
+      <button type="button" onClick={onRetry} className="btn-gold mt-4 inline-block">
+        Retry
+      </button>
+    </main>
+  );
+}
+
 export function OnboardingStepper({ current }: { current: number }) {
   // Reuses the shared Stepper (24.1) so the 5-page tutor flow matches the
   // YK-Virtual design system tokens.

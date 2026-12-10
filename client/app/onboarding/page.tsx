@@ -1,6 +1,7 @@
 "use client";
 
 import Link from "next/link";
+import { localDateInputValue } from "@/lib/format";
 import { useRouter, useSearchParams } from "next/navigation";
 import { Suspense, useEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
@@ -515,7 +516,7 @@ function Step4({
                 <input
                   id="ob-child-dob"
                   type="date"
-                  max={new Date().toISOString().split("T")[0]}
+                  max={localDateInputValue()}
                   className={INPUT_CLS}
                   value={state.parent?.childDOB ?? ""}
                   onChange={(e) =>

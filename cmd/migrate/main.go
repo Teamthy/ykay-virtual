@@ -28,6 +28,8 @@ import (
 // a local checkout against files on disk (identical content).
 //
 //	Usage: go run ./cmd/migrate --cmd=up|down|status [--dir=../../migrations]
+//	       go run ./cmd/migrate --cmd=down [--steps=N]            (default: 1 step)
+//	       ... --cmd=down --allow-prod --confirm=<database name>  (production)
 
 func main() {
 	_ = godotenv.Load()
@@ -36,6 +38,9 @@ func main() {
 
 	cmd := flag.String("cmd", "up", "migrate command: up, down, status")
 	dir := flag.String("dir", "", "migrations directory (default: embedded chain)")
+	steps := flag.Int("steps", 1, "down: number of migrations to roll back (newest first)")
+	allowProd := flag.Bool("allow-prod", false, "down: permit a rollback when ENVIRONMENT is production (also needs --confirm)")
+	confirm := flag.String("confirm", "", "down: must equal the connected database name in production")
 	flag.Parse()
 
 	db, err := sql.Open("postgres", cfg.DatabaseURL)
@@ -93,7 +98,9 @@ func main() {
 	case "up":
 		up(db, all, source, cfg.DatabaseURL)
 	case "down":
-		down(db, all, source, cfg.DatabaseURL)
+		down(db, all, source, cfg.DatabaseURL, downOptions{
+			steps: *steps, isProd: cfg.IsProduction(), allowProd: *allowProd, confirm: *confirm,
+		})
 	case "status":
 		status(db, all, source)
 	default:
@@ -253,7 +260,91 @@ func up(db *sql.DB, all []migration, source, dsn string) {
 	slog.Info("migrate up complete")
 }
 
-func down(db *sql.DB, all []migration, source, dsn string) {
+// selectDown picks the migrations `--cmd=down --steps=N` will roll back: the
+// N most recently applied versions, newest first. It is pure (no DB access)
+// so the selection is unit-tested.
+//
+// It refuses, rather than guesses, in every ambiguous case:
+//   - steps < 1;
+//   - an applied version that this binary's chain does not know (a newer
+//     release migrated the DB — rolling back "our" newest would skip it);
+//   - a selected version with no .down.sql (silently skipping it would roll
+//     back the NEXT older migration instead, out of order).
+//
+// Asking for more steps than are applied is an error too: a typo such as
+// --steps=100 must not quietly become "drop everything".
+func selectDown(all []migration, applied map[int]bool, steps int) ([]migration, error) {
+	if steps < 1 {
+		return nil, fmt.Errorf("--steps must be >= 1 (got %d)", steps)
+	}
+	known := make(map[int]bool, len(all))
+	var appliedInChain []migration
+	for _, m := range all {
+		known[m.version] = true
+		if applied[m.version] {
+			appliedInChain = append(appliedInChain, m)
+		}
+	}
+	for v := range applied {
+		if !known[v] {
+			return nil, fmt.Errorf("database has applied version %06d that this migration chain does not contain; "+
+				"refusing to roll back with an older/different chain", v)
+		}
+	}
+	if len(appliedInChain) == 0 {
+		return nil, nil
+	}
+	if steps > len(appliedInChain) {
+		return nil, fmt.Errorf("--steps=%d exceeds the %d applied migration(s); refusing", steps, len(appliedInChain))
+	}
+	sort.Slice(appliedInChain, func(i, j int) bool { return appliedInChain[i].version > appliedInChain[j].version })
+	picked := appliedInChain[:steps]
+	for _, m := range picked {
+		if m.downSQL == "" {
+			return nil, fmt.Errorf("migration %06d has no .down.sql; cannot roll back %d step(s) in order", m.version, steps)
+		}
+	}
+	return picked, nil
+}
+
+// guardDestructive is the production interlock for every destructive command
+// (today that is only `down`; `up` and `status` are not destructive). Outside
+// production it is a no-op. In production BOTH --allow-prod and
+// --confirm=<current database name> are required, so a rollback cannot be
+// triggered by a stray flag or against a database other than the one the
+// operator believes they are connected to.
+func guardDestructive(cmd string, isProd, allowProd bool, confirm, dbName string) error {
+	if !isProd {
+		return nil
+	}
+	if !allowProd {
+		return fmt.Errorf("refusing --cmd=%s in production: pass --allow-prod and --confirm=%s to proceed", cmd, dbName)
+	}
+	if dbName == "" {
+		return fmt.Errorf("refusing --cmd=%s in production: could not determine the current database name", cmd)
+	}
+	if confirm != dbName {
+		return fmt.Errorf("refusing --cmd=%s in production: --confirm=%q does not match the connected database %q", cmd, confirm, dbName)
+	}
+	return nil
+}
+
+func currentDatabase(db *sql.DB) string {
+	var name string
+	if err := db.QueryRow("SELECT current_database()").Scan(&name); err != nil {
+		logx.Fatal("query current_database", "error", err)
+	}
+	return name
+}
+
+// down rolls back exactly `steps` migrations (newest first). It used to loop
+// over EVERY applied migration, i.e. `--cmd=down` dropped the whole schema.
+func down(db *sql.DB, all []migration, source, dsn string, opts downOptions) {
+	dbName := currentDatabase(db)
+	if err := guardDestructive("down", opts.isProd, opts.allowProd, opts.confirm, dbName); err != nil {
+		logx.Fatal("migrate down blocked", "error", err)
+	}
+
 	// Held on the same key as up(): a rollback racing an upgrade is the worst
 	// possible interleaving, since down removes objects up is mid-way through
 	// creating.
@@ -261,34 +352,52 @@ func down(db *sql.DB, all []migration, source, dsn string) {
 	_, release := openMigrationLock(ctx, dsn)
 	defer release()
 
-	applied := appliedVersions(db)
-	for i := len(all) - 1; i >= 0; i-- {
-		m := all[i]
-		if !applied[m.version] {
-			continue
-		}
-		if m.downSQL == "" {
-			slog.Warn("skipping migration: no down file", "version", m.version)
-			continue
-		}
+	picked, err := selectDown(all, appliedVersions(db), opts.steps)
+	if err != nil {
+		release()
+		logx.Fatal("migrate down refused", "error", err)
+	}
+	if len(picked) == 0 {
+		slog.Info("migrate down: nothing applied, nothing to roll back", "database", dbName)
+		return
+	}
+	// Announce the full plan BEFORE touching anything.
+	slog.Warn(fmt.Sprintf("migrate down: rolling back %d migration(s) on database %q", len(picked), dbName))
+	for _, m := range picked {
+		slog.Warn(fmt.Sprintf("  will roll back %06d %s", m.version, m.downName))
+	}
+
+	for _, m := range picked {
 		tx, err := db.Begin()
 		if err != nil {
+			release()
 			logx.Fatal("begin tx", "error", err)
 		}
 		if _, err := tx.Exec(m.downSQL); err != nil {
 			_ = tx.Rollback()
+			release()
 			logx.Fatal("rollback migration", "name", m.downName, "error", err)
 		}
 		if _, err := tx.Exec("DELETE FROM schema_migrations WHERE version = $1", m.version); err != nil {
 			_ = tx.Rollback()
+			release()
 			logx.Fatal("unrecord migration", "version", m.version, "error", err)
 		}
 		if err := tx.Commit(); err != nil {
+			release()
 			logx.Fatal("commit migration", "version", m.version, "error", err)
 		}
 		slog.Info("migration rolled back", "version", m.version, "name", m.downName, "source", source)
 	}
-	slog.Info("migrate down complete")
+	slog.Info("migrate down complete", "rolled_back", len(picked))
+}
+
+// downOptions carries the --steps / production-interlock flags into down().
+type downOptions struct {
+	steps     int
+	isProd    bool
+	allowProd bool
+	confirm   string
 }
 
 func status(db *sql.DB, all []migration, source string) {

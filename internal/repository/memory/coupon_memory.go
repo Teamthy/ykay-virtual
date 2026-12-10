@@ -18,10 +18,36 @@ type CouponMemory struct {
 	rows   map[uuid.UUID]*payment.Coupon
 	byCode map[string]uuid.UUID
 	used   map[string]int // couponID:userID -> count
+	// byOrder — live (not released) and released redemptions per order, so a
+	// cancelled order can give its coupon use back (mirrors released_at).
+	byOrder map[uuid.UUID][]*memRedemption
+	// orderCurrency — optional lookup into the order store (linked by
+	// NewMemoryStore); nil means "unknown" and OrderCurrency returns ErrNotFound.
+	orderCurrency func(orderID uuid.UUID) (string, bool)
+}
+
+type memRedemption struct {
+	couponID, userID uuid.UUID
+	released         bool
+}
+
+// LinkOrders wires the order store so OrderCurrency can answer (the Postgres
+// repo simply reads the orders table).
+func (m *CouponMemory) LinkOrders(orders *OrderMemory) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.orderCurrency = func(orderID uuid.UUID) (string, bool) {
+		o, err := orders.GetByID(context.Background(), orderID)
+		if err != nil {
+			return "", false
+		}
+		return o.Currency, true
+	}
 }
 
 func NewCouponMemory() *CouponMemory {
-	return &CouponMemory{rows: map[uuid.UUID]*payment.Coupon{}, byCode: map[string]uuid.UUID{}, used: map[string]int{}}
+	return &CouponMemory{rows: map[uuid.UUID]*payment.Coupon{}, byCode: map[string]uuid.UUID{}, used: map[string]int{},
+		byOrder: map[uuid.UUID][]*memRedemption{}}
 }
 
 func (m *CouponMemory) Create(_ context.Context, c *payment.Coupon) error {
@@ -118,12 +144,84 @@ func (m *CouponMemory) CountUserRedemptions(_ context.Context, couponID, userID 
 	return m.used[couponID.String()+"|"+userID.String()], nil
 }
 
-func (m *CouponMemory) RecordRedemption(_ context.Context, couponID, userID, _ uuid.UUID, _ float64) error {
+func (m *CouponMemory) RecordRedemption(_ context.Context, couponID, userID, orderID uuid.UUID, _ float64) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	key := couponID.String() + "|" + userID.String()
 	m.used[key]++
+	m.byOrder[orderID] = append(m.byOrder[orderID], &memRedemption{couponID: couponID, userID: userID})
 	return nil
+}
+
+// ClaimUsage — atomic limit-checked increment (mirrors the guarded UPDATE).
+func (m *CouponMemory) ClaimUsage(_ context.Context, id uuid.UUID) (bool, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	c, ok := m.rows[id]
+	if !ok {
+		return false, nil
+	}
+	if c.UsageLimit > 0 && c.UsedCount >= c.UsageLimit {
+		return false, nil
+	}
+	c.UsedCount++
+	c.UpdatedAt = time.Now().UTC()
+	return true, nil
+}
+
+// ReleaseByOrder — gives back the order's live redemptions (floor 0).
+func (m *CouponMemory) ReleaseByOrder(_ context.Context, orderID uuid.UUID) (int, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	n := 0
+	for _, r := range m.byOrder[orderID] {
+		if r.released {
+			continue
+		}
+		r.released = true
+		n++
+		key := r.couponID.String() + "|" + r.userID.String()
+		if m.used[key] > 0 {
+			m.used[key]--
+		}
+		if c, ok := m.rows[r.couponID]; ok && c.UsedCount > 0 {
+			c.UsedCount--
+		}
+	}
+	return n, nil
+}
+
+// ReclaimByOrder — inverse of ReleaseByOrder.
+func (m *CouponMemory) ReclaimByOrder(_ context.Context, orderID uuid.UUID) (int, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	n := 0
+	for _, r := range m.byOrder[orderID] {
+		if !r.released {
+			continue
+		}
+		r.released = false
+		n++
+		m.used[r.couponID.String()+"|"+r.userID.String()]++
+		if c, ok := m.rows[r.couponID]; ok {
+			c.UsedCount++
+		}
+	}
+	return n, nil
+}
+
+// OrderCurrency — via the linked order store (ErrNotFound when not linked).
+func (m *CouponMemory) OrderCurrency(_ context.Context, orderID uuid.UUID) (string, error) {
+	m.mu.RLock()
+	f := m.orderCurrency
+	m.mu.RUnlock()
+	if f == nil {
+		return "", domain.ErrNotFound
+	}
+	if cur, ok := f(orderID); ok {
+		return cur, nil
+	}
+	return "", domain.ErrNotFound
 }
 
 var _ payment.CouponRepository = (*CouponMemory)(nil)

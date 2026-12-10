@@ -86,8 +86,26 @@ async function proxy(req: NextRequest, path: string[]): Promise<Response> {
   headers.set("x-forwarded-host", host);
   headers.set("x-forwarded-proto", req.nextUrl.protocol.replace(":", ""));
   headers.set("x-forwarded-origin", req.nextUrl.origin);
+  // Rate limiting: this proxy reaches the API from the host's egress
+  // addresses, so without the browser's address every web visitor would
+  // share one rate-limit bucket (20 sign-ins a minute for the whole site).
+  // The address is only believed by the API when it arrives with the shared
+  // secret (BFF_SHARED_SECRET, same value on both services).
+  const bffSecret = process.env.BFF_SHARED_SECRET;
+  if (bffSecret) {
+    const clientIp =
+      req.headers.get("x-real-ip") ||
+      (req.headers.get("x-forwarded-for") || "").split(",")[0].trim();
+    if (clientIp) {
+      headers.set("x-bff-client-ip", clientIp);
+      headers.set("x-bff-secret", bffSecret);
+    }
+  }
   const origin = req.headers.get("origin");
   if (origin) headers.set("origin", origin);
+  // CSRF signal: forwarded so the API can refuse cross-site writes.
+  const fetchSite = req.headers.get("sec-fetch-site");
+  if (fetchSite) headers.set("sec-fetch-site", fetchSite);
   const referer = req.headers.get("referer");
   if (referer) headers.set("referer", referer);
 

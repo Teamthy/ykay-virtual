@@ -556,8 +556,14 @@ func (s *AuthService) ConfirmMFA(ctx context.Context, email, code, ip, userAgent
 		return nil, fmt.Errorf("%w: account is not active", domain.ErrForbidden)
 	}
 
+	guardKey := codeGuardKey(identity.TokenMFAChallenge, user.ID)
+	if remain := s.loginThrottleState(guardKey); remain > 0 {
+		return nil, fmt.Errorf("%w: too many incorrect codes - sign in again in %d minutes",
+			domain.ErrTooManyRequests, int(remain.Minutes())+1)
+	}
 	t, err := s.tokens.FindByHash(ctx, HashToken(fmt.Sprintf("%s:%s", user.ID, code)))
 	if err != nil || t.Purpose != identity.TokenMFAChallenge || t.UserID != user.ID {
+		s.recordCodeFailure(ctx, guardKey, user.ID, identity.TokenMFAChallenge)
 		return nil, fmt.Errorf("%w: invalid MFA code", domain.ErrUnauthorized)
 	}
 	if t.IsConsumed() || s.now().UTC().After(t.ExpiresAt) {
@@ -566,6 +572,7 @@ func (s *AuthService) ConfirmMFA(ctx context.Context, email, code, ip, userAgent
 	if err := s.tokens.Consume(ctx, t.ID); err != nil {
 		return nil, err
 	}
+	s.clearLoginFailures(guardKey)
 	roleList, _ := s.roles.RolesForUser(ctx, user.ID)
 	roles := make([]string, 0, len(roleList))
 	for _, r := range roleList {

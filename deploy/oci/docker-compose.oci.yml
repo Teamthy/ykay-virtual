@@ -101,6 +101,12 @@ services:
       STORAGE_MAX_UPLOAD_BYTES: ${STORAGE_MAX_UPLOAD_BYTES:-10485760}
       S3_QUARANTINE_BUCKET: ${S3_QUARANTINE_BUCKET:-yk-virtual-quarantine}
       METRICS_TOKEN: ${METRICS_TOKEN:?set METRICS_TOKEN (bearer for /metrics)}
+      # Shared with the web app: the API trusts the visitor IP the web proxy
+      # forwards only when this matches (per-visitor rate limits / lockouts).
+      BFF_SHARED_SECRET: ${BFF_SHARED_SECRET:-}
+      TRUSTED_PROXY_HOPS: ${TRUSTED_PROXY_HOPS:-}
+      # Mandatory in production (config.Validate) — the local-disk fallback
+      # loses uploads. Fail at `compose up` rather than at API boot.
       S3_ENDPOINT: ${S3_ENDPOINT:-}
       S3_PUBLIC_BUCKET: ${S3_PUBLIC_BUCKET:-yk-virtual-public}
       S3_PRIVATE_BUCKET: ${S3_PRIVATE_BUCKET:-yk-virtual-private}
@@ -109,7 +115,7 @@ services:
       S3_SECRET_KEY: ${S3_SECRET_KEY:-}
       COLLEGE_API_URL: ${COLLEGE_API_URL:-}
       COLLEGE_SSO_SECRET: ${COLLEGE_SSO_SECRET:-}
-      CBT_ATTEMPT_SECRET: ${CBT_ATTEMPT_SECRET:?set CBT_ATTEMPT_SECRET (32+ chars)}
+      CBT_ATTEMPT_SECRET: ${CBT_ATTEMPT_SECRET:-}
       OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_EXPORTER_OTLP_ENDPOINT:-}
     depends_on:
       postgres:
@@ -172,18 +178,42 @@ services:
       POSTGRES_USER: ${POSTGRES_USER:-ykvirtual}
       POSTGRES_DB: ${POSTGRES_DB:-ykvirtual}
       BACKUP_RETENTION_DAYS: ${BACKUP_RETENTION_DAYS:-14}
-    entrypoint: >
-      /bin/sh -c '
-      apk add --no-cache coreutils >/dev/null 2>&1;
-      while true; do
-        ts=$$(date -u +%Y%m%dT%H%M%SZ);
-        out=/backups/ykv-$$ts.dump;
-        if pg_dump -h postgres -U $$POSTGRES_USER -d $$POSTGRES_DB -Fc > $$out; then
-          gzip -f $$out; echo "backup ok $$ts";
-        else echo "backup FAILED $$ts"; rm -f $$out; fi;
-        find /backups -name "ykv-*.dump.gz" -mtime +$${BACKUP_RETENTION_DAYS:-14} -delete;
-        sleep $${BACKUP_INTERVAL_HOURS:-24}h;
-      done'
+      BACKUP_INTERVAL_HOURS: ${BACKUP_INTERVAL_HOURS:-24}
+      BACKUP_KEEP_MIN: ${BACKUP_KEEP_MIN:-7}
+    # Same data-loss guards as docker-compose.prod.yml: dump to *.partial,
+    # verify (pg_restore --list), rename only on success, delete the partial on
+    # failure, and prune ONLY after a verified success while always keeping
+    # the newest BACKUP_KEEP_MIN dumps. (Previously a failed run still pruned
+    # by age, so enough silent failures left no dump at all; the interval env
+    # var was also never passed into the container.)
+    # Output stays ykv-<ts>.dump.gz: `gunzip` it before pg_restore.
+    entrypoint:
+      - /bin/sh
+      - -c
+      - |
+        while true; do
+          rm -f /backups/*.partial
+          ts=$$(date -u +%Y%m%dT%H%M%SZ)
+          out=/backups/ykv-$$ts.dump
+          tmp=$$out.partial
+          if pg_dump -h postgres -U "$$POSTGRES_USER" -d "$$POSTGRES_DB" -Fc -f "$$tmp" \
+            && pg_restore --list "$$tmp" > /dev/null \
+            && gzip -c "$$tmp" > "$$tmp.gz.partial" \
+            && mv "$$tmp.gz.partial" "$$out.gz"; then
+            rm -f "$$tmp"
+            echo "backup ok $$ts"
+            ls -1t /backups/ykv-*.dump.gz | tail -n +$$((BACKUP_KEEP_MIN + 1)) | while read -r f; do
+              if [ -n "$$(find "$$f" -mtime +"$$BACKUP_RETENTION_DAYS")" ]; then
+                rm -f "$$f"
+                echo "pruned $$f"
+              fi
+            done
+          else
+            rm -f "$$tmp" "$$tmp.gz.partial"
+            echo "backup FAILED $$ts: partial dump removed, nothing pruned" >&2
+          fi
+          sleep $$((BACKUP_INTERVAL_HOURS * 3600))
+        done
     volumes:
       - ./backups:/backups
     depends_on:

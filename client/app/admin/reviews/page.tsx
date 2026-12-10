@@ -1,6 +1,7 @@
 "use client";
 
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { toast } from "sonner";
 import { useState } from "react";
 import { listReviews, moderateReview, type ReviewRow, type ReviewStatus } from "@/features/admin/api";
 import { Skeleton } from "@/components/ui/skeleton";
@@ -23,6 +24,8 @@ export default function AdminReviewsPage() {
   const moderate = useMutation({
     mutationFn: ({ id, s }: { id: string; s: ReviewStatus }) => moderateReview(id, s),
     onSettled: () => qc.invalidateQueries({ queryKey: ["admin", "reviews"] }),
+    onError: (e) =>
+      toast.error(e instanceof Error ? e.message : "Could not moderate the review"),
   });
 
   const data = reviews.data?.data ?? [];

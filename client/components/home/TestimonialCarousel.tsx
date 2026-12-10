@@ -62,7 +62,7 @@ export function TestimonialCarousel({ items }: { items: CarouselItem[] }) {
                   {items.length > 1 && (
                     <div className="flex gap-1.5">
                       {items.map((_, i) => (
-                        <button key={i} onClick={() => setActive(i)} className={cn("h-1.5 rounded-full transition-all", i === active ? "w-6 bg-[#0F2A1A]" : "w-1.5 bg-black/15")} />
+                        <button key={i} type="button" aria-label={`Show testimonial ${i + 1} of ${items.length}`} aria-current={i === active ? "true" : undefined} onClick={() => setActive(i)} className={cn("h-1.5 rounded-full transition-all", i === active ? "w-6 bg-[#0F2A1A]" : "w-1.5 bg-black/15")} />
                       ))}
                     </div>
                   )}

@@ -7,6 +7,37 @@ const SITE =
   process.env.NEXT_PUBLIC_SITE_URL || "https://virtual.ykaycollege.com";
 const now = new Date();
 
+type StaticPage = {
+  path: string;
+  changeFrequency: "daily" | "weekly" | "monthly" | "yearly";
+  priority: number;
+};
+
+export const MARKETING_PAGES: StaticPage[] = [
+  { path: "/utme", changeFrequency: "weekly", priority: 0.85 },
+  { path: "/utme/pricing", changeFrequency: "weekly", priority: 0.7 },
+  { path: "/pricing", changeFrequency: "weekly", priority: 0.8 },
+  { path: "/gmat", changeFrequency: "weekly", priority: 0.7 },
+  { path: "/test-prep", changeFrequency: "weekly", priority: 0.7 },
+  { path: "/entrance-exam", changeFrequency: "weekly", priority: 0.7 },
+  { path: "/digital-skills", changeFrequency: "weekly", priority: 0.7 },
+  { path: "/curricula/british", changeFrequency: "weekly", priority: 0.75 },
+  { path: "/curricula/nigerian", changeFrequency: "weekly", priority: 0.75 },
+  { path: "/hometutors", changeFrequency: "weekly", priority: 0.75 },
+  { path: "/how-it-works", changeFrequency: "monthly", priority: 0.6 },
+  { path: "/success-stories", changeFrequency: "monthly", priority: 0.6 },
+  { path: "/resources", changeFrequency: "weekly", priority: 0.6 },
+  { path: "/library", changeFrequency: "weekly", priority: 0.6 },
+  { path: "/plus", changeFrequency: "weekly", priority: 0.7 },
+  { path: "/parent-guide", changeFrequency: "monthly", priority: 0.6 },
+  { path: "/study-skills", changeFrequency: "monthly", priority: 0.6 },
+  { path: "/exam-strategy", changeFrequency: "monthly", priority: 0.6 },
+  { path: "/contact", changeFrequency: "monthly", priority: 0.5 },
+  { path: "/download", changeFrequency: "monthly", priority: 0.4 },
+  { path: "/privacy", changeFrequency: "yearly", priority: 0.3 },
+  { path: "/terms", changeFrequency: "yearly", priority: 0.3 },
+];
+
 // Dynamic sitemap - static pages + live tutors/subjects/programmes/blog,
 // filtered to published/active/approved only (the API only ever returns those).
 // Fixes Tuteria's soft-404 sitemap bug and keeps search indexes clean.
@@ -127,6 +158,17 @@ export default async function sitemap(): Promise<MetadataRoute.Sitemap> {
       priority: 0.7,
     },
   ];
+
+  // Remaining public marketing pages. (/utme/faq is deliberately absent - it
+  // is noindex.) Keep in step with the marketing routes; the sitemap test
+  // asserts every path here has a page file.
+  for (const page of MARKETING_PAGES)
+    entries.push({
+      url: `${SITE}${page.path}`,
+      lastModified: now,
+      changeFrequency: page.changeFrequency,
+      priority: page.priority,
+    });
 
   for (const page of getExamPrepPages())
     entries.push({

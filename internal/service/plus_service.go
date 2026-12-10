@@ -35,8 +35,14 @@ func (s *PlusService) WithUnitOfWork(uows repository.UnitOfWorkFactory) *PlusSer
 	return s
 }
 
-// EnsureDefaultPlans upserts the bundled plans (idempotent). Called at boot so
-// a fresh DB always has the standard Plus tiers.
+// EnsureDefaultPlans seeds the bundled plans when they are missing
+// (idempotent). Called at every API boot so a fresh DB always has the standard
+// Plus tiers.
+//
+// M6: this used to UPSERT (ON CONFLICT DO UPDATE) the hard-coded price and
+// is_active=true, so every deploy/restart silently reverted any price change
+// or plan deactivation an admin had made. It now only INSERTs missing codes
+// (ON CONFLICT DO NOTHING); existing rows are never touched.
 func (s *PlusService) EnsureDefaultPlans(ctx context.Context) {
 	if s.repo == nil {
 		return
@@ -47,7 +53,7 @@ func (s *PlusService) EnsureDefaultPlans(ctx context.Context) {
 		{Code: plus.PlanPlusTeams, Name: "YK-Virtual Plus Teams", Billing: "ANNUAL", Price: 900000, Currency: "NGN", TrialDays: 0, IsActive: true},
 	}
 	for i := range defs {
-		_ = s.repo.UpsertPlan(ctx, &defs[i])
+		_ = s.repo.InsertPlanIfMissing(ctx, &defs[i])
 	}
 }
 

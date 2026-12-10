@@ -169,13 +169,24 @@ func TestLearning_Grading_AndProgressReports(t *testing.T) {
 	// Seed a submission and grade it.
 	assignmentID := uuid.New()
 	lm.SeedSubmission(learning.GradedSubmission{AssignmentID: assignmentID, StudentProfileID: student, Content: strPtr("My essay")})
-	graded, err := svc.ListSubmissionsByAssignment(ctx, assignmentID)
+	tutorUser := uuid.New()
+	lm.SeedAssignmentGrader(assignmentID, tutorUser)
+	graded, err := svc.ListSubmissionsByAssignment(ctx, tutorUser, false, assignmentID)
 	require.NoError(t, err)
 	require.Len(t, graded, 1)
 	subID := graded[0].ID
 
-	require.NoError(t, svc.GradeSubmission(ctx, uuid.New(), subID, f64Ptr(85), strPtr("Excellent work!")))
-	graded, err = svc.ListSubmissionsByAssignment(ctx, assignmentID)
+	// Authorization: a stranger (e.g. the student) can neither read nor grade.
+	stranger := uuid.New()
+	_, err = svc.ListSubmissionsByAssignment(ctx, stranger, false, assignmentID)
+	assert.ErrorIs(t, err, domain.ErrForbidden)
+	assert.ErrorIs(t, svc.GradeSubmission(ctx, stranger, false, subID, f64Ptr(100), nil), domain.ErrForbidden)
+	// …an admin can.
+	_, err = svc.ListSubmissionsByAssignment(ctx, stranger, true, assignmentID)
+	require.NoError(t, err)
+
+	require.NoError(t, svc.GradeSubmission(ctx, tutorUser, false, subID, f64Ptr(85), strPtr("Excellent work!")))
+	graded, err = svc.ListSubmissionsByAssignment(ctx, tutorUser, false, assignmentID)
 	require.NoError(t, err)
 	require.Len(t, graded, 1)
 	assert.Equal(t, 85.0, *graded[0].Score)
@@ -183,12 +194,19 @@ func TestLearning_Grading_AndProgressReports(t *testing.T) {
 	assert.NotNil(t, graded[0].GradedAt)
 
 	// Invalid score rejected.
-	err = svc.GradeSubmission(ctx, uuid.New(), subID, f64Ptr(150), nil)
+	err = svc.GradeSubmission(ctx, tutorUser, false, subID, f64Ptr(150), nil)
 	assert.ErrorIs(t, err, domain.ErrInvalidInput)
 
-	// Progress report.
+	// Progress report: refused without a teaching link, allowed with one.
+	tutorProfile := uuid.New()
+	_, err = svc.CreateProgressReport(ctx, CreateReportInput{
+		TutorUserID: tutorUser, StudentProfileID: student, TutorProfileID: tutorProfile,
+		PeriodStart: time.Now().AddDate(0, -1, 0), PeriodEnd: time.Now(),
+	})
+	assert.ErrorIs(t, err, domain.ErrForbidden)
+	lm.SeedTeachingLink(tutorProfile, student)
 	report, err := svc.CreateProgressReport(ctx, CreateReportInput{
-		TutorUserID: uuid.New(), StudentProfileID: student, TutorProfileID: uuid.New(),
+		TutorUserID: tutorUser, StudentProfileID: student, TutorProfileID: tutorProfile,
 		PeriodStart: time.Now().AddDate(0, -1, 0), PeriodEnd: time.Now(),
 		Strengths: strPtr("Algebra"), Weaknesses: strPtr("Geometry"), Recommendations: strPtr("Practice 20 min daily"),
 		OverallRating: intPtr(4),

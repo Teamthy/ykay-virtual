@@ -20,6 +20,7 @@ import (
 	"os"
 	"strings"
 	"time"
+	"ykay-virtual/internal/config"
 )
 
 // WhatsAppSender — outbound WhatsApp adapter.
@@ -128,7 +129,7 @@ func (w *WhatsAppCloudSender) Send(ctx context.Context, to, message string) erro
 type ConsoleWhatsAppSender struct{}
 
 func (ConsoleWhatsAppSender) Send(_ context.Context, to, message string) error {
-	if os.Getenv("ENVIRONMENT") == "production" {
+	if config.EnvIsProduction() {
 		slog.Warn("WhatsApp console sender used in production (provider not configured) — message NOT sent or logged", "to", to)
 		return nil
 	}

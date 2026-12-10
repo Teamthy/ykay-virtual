@@ -1,13 +1,47 @@
 // Shared helpers for Next.js auth routes that mint `ykv_session` on the APP
-// host (Google callback + College SSO handoff). Cookie Secure follows the
-// request protocol so localhost HTTP is not silently dropped.
+// host (Google callback + College SSO handoff).
+
+/**
+ * Whether the session cookie must carry `Secure`.
+ *
+ * `request.url` alone is NOT a reliable signal: behind a TLS-terminating
+ * proxy (Vercel, Render, nginx) the app sees plain http even though the
+ * visitor is on https, which used to mint the session cookie WITHOUT Secure
+ * in production. So: Secure when the visitor's connection is https (direct or
+ * per x-forwarded-proto), and always in production - except on a loopback
+ * host, where a production build is being run locally over http and a Secure
+ * cookie would be dropped by some browsers.
+ */
+export function sessionCookieSecure(
+  requestUrl: string,
+  forwardedProto?: string | null,
+  nodeEnv: string | undefined = process.env.NODE_ENV,
+): boolean {
+  let protocol = "";
+  let hostname = "";
+  try {
+    const u = new URL(requestUrl);
+    protocol = u.protocol;
+    hostname = u.hostname;
+  } catch {
+    // unparsable URL - fall through to the header / environment
+  }
+  if (protocol === "https:") return true;
+  // First hop is the visitor-facing one ("https, http").
+  const proto = (forwardedProto ?? "").split(",")[0].trim().toLowerCase();
+  if (proto === "https") return true;
+  const loopback =
+    hostname === "localhost" || hostname === "127.0.0.1" || hostname === "[::1]" || hostname === "::1";
+  return nodeEnv === "production" && !loopback;
+}
 
 export function applySessionCookie(
   response: { cookies: { set: (name: string, value: string, opts: Record<string, unknown>) => void } },
   token: string,
   requestUrl: string,
+  forwardedProto?: string | null,
 ) {
-  const secure = new URL(requestUrl).protocol === "https:";
+  const secure = sessionCookieSecure(requestUrl, forwardedProto);
   response.cookies.set("ykv_session", token, {
     httpOnly: true,
     sameSite: "lax",

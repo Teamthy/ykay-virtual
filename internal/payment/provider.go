@@ -5,6 +5,7 @@ import (
 	"crypto/hmac"
 	"crypto/sha256"
 	"crypto/sha512"
+	"crypto/subtle"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
@@ -61,7 +62,14 @@ func NewPaystack(secret string) *PaystackProvider {
 func (p *PaystackProvider) Name() string { return "PAYSTACK" }
 
 // Paystack signs webhooks with HMAC-SHA512 of the raw body using the secret.
+//
+// M10: an empty secret (or signature) is rejected outright. HMAC with an
+// empty key is a perfectly computable value, so with no secret configured
+// anyone could "sign" a forged charge.success themselves.
 func (p *PaystackProvider) VerifyWebhookSignature(payload []byte, signature string, secret string) bool {
+	if secret == "" || signature == "" {
+		return false
+	}
 	mac := hmac.New(sha512.New, []byte(secret))
 	mac.Write(payload)
 	expected := hex.EncodeToString(mac.Sum(nil))
@@ -84,7 +92,7 @@ func (p *PaystackProvider) Refund(reference string, amount float64) error {
 	}
 	body, _ := json.Marshal(map[string]any{
 		"transaction": reference,
-		"amount":      int64(amount * 100),
+		"amount":      ToMinorUnits(amount), // kobo, rounded (never truncated)
 	})
 	req, err := http.NewRequest(http.MethodPost, p.BaseURL+"/refund", bytes.NewReader(body))
 	if err != nil {
@@ -187,7 +195,7 @@ func (p *PaystackProvider) CreatePaymentLinkWithCallback(amount float64, currenc
 		return fmt.Sprintf("https://paystack.com/pay/%s", reference), nil
 	}
 	payload := map[string]any{
-		"amount":    int64(amount * 100), // kobo
+		"amount":    ToMinorUnits(amount), // kobo, rounded (never truncated)
 		"currency":  currency,
 		"reference": reference,
 		"email":     email,
@@ -244,26 +252,32 @@ func NewFlutterwave(secret string) *FlutterwaveProvider {
 
 func (p *FlutterwaveProvider) Name() string { return "FLUTTERWAVE" }
 
-// Flutterwave signs webhooks with HMAC-SHA256 of the raw body (hex) using the
-// "FLWSECK-" prefixed secret.
+// Flutterwave webhook authentication.
 //
-// YK-012: this used to ALSO accept Flutterwave's dashboard-style `verif-hash`,
-// which is the raw secret echoed back in a header and compared directly:
+// Flutterwave (v3) does NOT sign the body. It echoes the "Secret hash" you
+// configured in the dashboard verbatim in the `verif-hash` header, and the
+// documented check is: header == your secret hash. `secret` here is that
+// configured secret hash (see PaymentHandler.webhookSecret).
 //
-//	if hmac.Equal([]byte(signature), []byte(secret)) { return true }
+// History (YK-012 → M10): the static comparison was once removed in favour
+// of HMAC-SHA256-over-the-body only, on the grounds that a static header does
+// not bind the payload. That is true, but Flutterwave never sends such an
+// HMAC, so EVERY genuine Flutterwave webhook failed verification (HTTP 400)
+// and no Flutterwave payment could settle by webhook. The static compare is
+// therefore reinstated — constant-time, and never with an empty secret — and
+// the HMAC form is still accepted for integrations/tests that send it.
 //
-// That comparison never touches `payload`, so the accepted value is completely
-// independent of the request body. Anyone holding one captured webhook header
-// could then authenticate an arbitrary body forever — the signature layer
-// provided no integrity at all. It has been removed.
-//
-// Only the HMAC-over-the-body form is accepted now, which is what actually
-// binds the signature to the payload. If a Flutterwave integration is still
-// configured for the static `verif-hash` mode, switch it to HMAC in the
-// dashboard rather than reinstating this branch.
+// Because the header does not bind the body, treat the secret hash as a
+// bearer credential: it must be a dedicated random value (not the API secret
+// key) and the settlement path independently re-checks amount, currency and
+// payment reference against our own records before moving any state.
 func (p *FlutterwaveProvider) VerifyWebhookSignature(payload []byte, signature string, secret string) bool {
 	if secret == "" || signature == "" {
 		return false
+	}
+	// verif-hash: constant-time equality with the configured secret hash.
+	if subtle.ConstantTimeCompare([]byte(signature), []byte(secret)) == 1 {
+		return true
 	}
 	mac := hmac.New(sha256.New, []byte(secret))
 	mac.Write(payload)

@@ -1,11 +1,12 @@
 "use client";
 
 import Link from "next/link";
-import { usePathname } from "next/navigation";
-import { useState } from "react";
+import { usePathname, useRouter } from "next/navigation";
+import { useEffect, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { Bell, LogOut, Menu, X, ArrowRight } from "lucide-react";
-import { useSession } from "@/hooks/useSession";
+import { useSession, useSignedOutRedirect } from "@/hooks/useSession";
+import { dashboardRedirectFor } from "@/hooks/useDashboardRoute";
 import { unreadCount } from "@/features/messaging/api";
 import { cn } from "@/lib/utils";
 import {
@@ -89,6 +90,17 @@ function NavList({
   );
 }
 
+function ShellNotice({ title, children }: { title: string; children?: React.ReactNode }) {
+  return (
+    <main className="grid min-h-screen place-items-center bg-[#F9F6ED] px-6 py-20">
+      <div className="w-full max-w-md text-center" role="status" aria-live="polite">
+        <p className="font-display text-2xl text-[#0F2A1A]">{title}</p>
+        {children}
+      </div>
+    </main>
+  );
+}
+
 export function AppShell({
   children,
   variant: forced,
@@ -96,12 +108,27 @@ export function AppShell({
   children: React.ReactNode;
   variant?: AppShellVariant;
 }) {
-  const { user, isLoading } = useSession();
+  const { user, isLoading, isError, isRefetching, refetch } = useSession();
   const pathname = usePathname();
+  const router = useRouter();
   const [open, setOpen] = useState(false);
   const [logoutOpen, setLogoutOpen] = useState(false);
   const variant = forced ?? variantForRoles(user?.roles ?? []);
   const spec = APP_NAV[variant];
+
+  // Session expired (cookie still present, so middleware let the request
+  // through): go to /login with a return target instead of rendering an empty
+  // console. A failed lookup (isError) is NOT "signed out" - see below.
+  const signedOut = !isLoading && !isError && !user;
+  // Role guard: a forced console (parent / student / tutor) is only for users
+  // holding that role (admins may view any). Everyone else goes to their home.
+  const wrongConsole =
+    forced && user ? dashboardRedirectFor(spec.home, user.roles ?? []) : null;
+
+  useSignedOutRedirect(signedOut);
+  useEffect(() => {
+    if (wrongConsole) router.replace(wrongConsole);
+  }, [wrongConsole, router]);
 
   const unread = useQuery({
     queryKey: ["unread-count"],
@@ -113,6 +140,36 @@ export function AppShell({
   const unreadN = unread.data ?? 0;
   const name =
     user?.first_name?.trim() || user?.email?.split("@")[0] || "there";
+
+  if (isError && !user) {
+    return (
+      <ShellNotice title="We couldn&apos;t reach the server">
+        <p className="mt-2 text-sm text-[#0F2A1A]/70">
+          Your session could not be checked. This is usually a brief connection problem - your
+          account and data are fine.
+        </p>
+        <div className="mt-6 flex flex-wrap justify-center gap-3">
+          <button
+            type="button"
+            onClick={() => void refetch()}
+            disabled={isRefetching}
+            className="rounded-full bg-[#D6FF57] px-6 py-2.5 text-sm font-bold text-[#0F2A1A] hover:bg-[#C8F030] disabled:opacity-50"
+          >
+            {isRefetching ? "Retrying…" : "Retry"}
+          </button>
+          <Link href="/" className="rounded-full border border-black/10 px-6 py-2.5 text-sm font-semibold text-[#0F2A1A]/75">
+            Back to home
+          </Link>
+        </div>
+      </ShellNotice>
+    );
+  }
+  if (signedOut) {
+    return <ShellNotice title="Redirecting to sign in…" />;
+  }
+  if (wrongConsole) {
+    return <ShellNotice title="Taking you to your dashboard…" />;
+  }
 
   const sidebar = (
     <div className="flex h-full flex-col">

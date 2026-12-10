@@ -54,7 +54,10 @@ func (h *PlusHandler) Activate(w http.ResponseWriter, r *http.Request) {
 		WriteAppError(w, err)
 		return
 	}
-	sub, err := h.svc.ActivatePlan(r.Context(), actor.UserID, req.PlanCode, req.Trial)
+	// Self-service activation is ONLY the one-time free trial. Paid access
+	// is granted by settlement of a /me/plus/purchase order, never here —
+	// this route used to hand out a full paid term to any caller.
+	sub, err := h.svc.StartTrial(r.Context(), actor.UserID, req.PlanCode)
 	if err != nil {
 		WriteAppError(w, err)
 		return

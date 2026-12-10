@@ -28,7 +28,7 @@ const FALLBACK_SUBJECTS = [
   { id: "16", slug: "hausa", name: "Hausa", category: "Nigerian Languages", description: "Language and literature support." },
   { id: "17", slug: "music", name: "Music", category: "Music", description: "Theory and practical coaching." },
   { id: "18", slug: "/exam-prep", name: "WAEC / NECO prep", category: "Exam Preparation", description: "Past papers and mocks." },
-  { id: "19", slug: "/utme-2026", name: "UTME / JAMB", category: "Exam Preparation", description: "Topic drills and CBT-style mocks." },
+  { id: "19", slug: "/utme", name: "UTME / JAMB", category: "Exam Preparation", description: "Topic drills and CBT-style mocks." },
   { id: "20", slug: "/gmat", name: "GMAT / GRE", category: "Exam Preparation", description: "Diagnostic-led graduate test prep." },
 ].map((s, i) => ({
   ...s,

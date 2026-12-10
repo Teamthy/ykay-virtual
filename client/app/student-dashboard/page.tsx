@@ -54,6 +54,7 @@ import { RoleGate } from "@/components/dashboard/RoleGate";
 import { DashboardPage } from "@/components/dashboard/DashboardPage";
 import { RecommendationsForYou } from "@/components/dashboard/RecommendationsForYou";
 import { Skeleton } from "@/components/ui/skeleton";
+import { QueryError } from "@/components/ui/query-error";
 
 type Lesson = {
   id: string;
@@ -359,6 +360,8 @@ export default function StudentDashboardPage() {
 
           {lessons.isLoading ? (
             <Skeleton className="h-28 w-full rounded-3xl" />
+          ) : lessons.isError && !lessons.data ? (
+            <QueryError what="your classes" onRetry={() => void lessons.refetch()} retrying={lessons.isFetching} />
           ) : upcoming.length > 0 ? (
             <section className="rounded-3xl border border-black/10 bg-white p-5 shadow-soft">
               <h3 className="font-bold text-[#0F2A1A]">Upcoming classes</h3>

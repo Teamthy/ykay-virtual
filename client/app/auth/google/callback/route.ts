@@ -64,7 +64,7 @@ export async function GET(request: Request) {
     const response = NextResponse.redirect(
       completePath(url.origin, destForUser(user)),
     );
-    applySessionCookie(response, token, request.url);
+    applySessionCookie(response, token, request.url, request.headers.get("x-forwarded-proto"));
     return response;
   } catch {
     return fail("Network error while completing sign-in");

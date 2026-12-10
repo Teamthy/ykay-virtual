@@ -596,6 +596,10 @@ func (h *AuthHandler) GoogleExchange(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		Code  string `json:"code"`
 		State string `json:"state"`
+		// Sent by the web callback route. The redirect URI actually used is
+		// the server-configured one; this is accepted so the strict decoder
+		// does not reject the request, and is never trusted.
+		RedirectURI string `json:"redirect_uri"`
 	}
 	if err := DecodeJSON(r, &req); err != nil {
 		WriteAppError(w, err)

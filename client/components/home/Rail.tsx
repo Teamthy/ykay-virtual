@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useRef } from "react";
+import { currentUtmeYear } from "@/lib/exam-year";
 import Link from "next/link";
 import { ArrowRight } from "lucide-react";
 
@@ -55,11 +56,16 @@ const CARDS = [
   },
   {
     n: "07",
-    title: ["UTME", "2026"],
+    // Getters: read at render so the cycle year follows the calendar.
+    get title() {
+      return ["UTME", String(currentUtmeYear())];
+    },
     chips: ["JAMB track", "Score boost"],
-    blurb: "A structured 2026 UTME run: syllabus, mocks and weekly reviews.",
+    get blurb() {
+      return `A structured ${currentUtmeYear()} UTME run: syllabus, mocks and weekly reviews.`;
+    },
     img: "/home/card-utme.jpg",
-    href: "/utme-2026",
+    href: "/utme",
   },
   {
     n: "08",

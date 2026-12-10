@@ -1,6 +1,7 @@
 "use client";
 
 import Link from "next/link";
+import { utmeLabel } from "@/lib/exam-year";
 import { useEffect, type ReactNode } from "react";
 import { ArrowRight, BookOpen, GraduationCap, MonitorPlay, Star } from "lucide-react";
 import { cn } from "@/lib/utils";
@@ -46,7 +47,13 @@ export const SERVICE_GROUPS: ServiceGroup[] = [
     items: [
       { label: "Exam preparation", href: "/exam-prep" },
       { label: "CBT practice", href: "/cbt" },
-      { label: "UTME 2026 Prep", href: "/utme-2026" },
+      {
+        // Getter: read at render so the cycle year follows the calendar.
+        get label() {
+          return `${utmeLabel()} Prep`;
+        },
+        href: "/utme",
+      },
       { label: "GMAT Prep", href: "/gmat" },
       { label: "SAT / GRE", href: "/test-prep" },
       { label: "Entrance Exams", href: "/entrance-exam" },

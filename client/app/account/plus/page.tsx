@@ -77,6 +77,8 @@ export default function PlusPage() {
       toast.success("YK-Virtual Plus cancelled");
       qc.invalidateQueries({ queryKey: ["me", "plus"] });
     },
+    onError: (e) =>
+      toast.error(e instanceof Error ? e.message : "Could not cancel your plan"),
   });
 
   const me = status.data;

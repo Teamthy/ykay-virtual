@@ -1,3 +1,4 @@
+import { jsonLd as ldJson } from "@/lib/json-ld";
 import "./globals.css";
 // Self-hosted brand fonts (OFL-licensed via Fontsource). Loaded as plain CSS
 // so builds never depend on Google Fonts at request time (sandboxes/CI with
@@ -90,7 +91,7 @@ export default function RootLayout({
       <head>
         <script
           type="application/ld+json"
-          dangerouslySetInnerHTML={{ __html: JSON.stringify(orgLd) }}
+          dangerouslySetInnerHTML={{ __html: ldJson(orgLd) }}
         />
         {/* Analytics loads after hydration when (and only when)
             NEXT_PUBLIC_PLAUSIBLE_DOMAIN is configured. */}

@@ -1,3 +1,4 @@
+import { jsonLd as ldJson } from "@/lib/json-ld";
 import type { Metadata } from "next";
 import { buildMetadata, personJsonLd } from "@/lib/seo";
 import { PageHero } from "@/components/layout/PageHero";
@@ -7,6 +8,7 @@ import { notFound } from "next/navigation";
 import { PrivateBookingForm } from "@/features/tuition/PrivateBookingForm";
 import { TutorAvailability } from "@/features/tutors/TutorAvailability";
 import { apiFetchSSR } from "@/lib/server-api";
+import { nullIfMissing } from "@/lib/api-error";
 import Image from "next/image";
 import {
   BadgeCheck,
@@ -42,18 +44,20 @@ type TutorDTO = {
   verified_at?: string;
 };
 
+// null = the API says there is no such tutor (-> 404). Any other failure
+// (timeout, 5xx) is rethrown so the page errors instead of ISR caching a 404
+// for a real tutor.
 async function fetchTutor(slug: string): Promise<TutorDTO | null> {
-  try {
+  return nullIfMissing(async () => {
     const res = await apiFetchSSR<TutorDTO>(`/tutors/${slug}`);
     return res.data ?? null;
-  } catch {
-    return null;
-  }
+  });
 }
 
 export async function generateMetadata(props: Props): Promise<Metadata> {
   const params = await props.params;
-  const t = await fetchTutor(params.slug);
+  // Metadata must never throw; the page component decides 404 vs error.
+  const t = await fetchTutor(params.slug).catch(() => null);
   if (!t)
     return buildMetadata({
       title: "Tutor Not Found",
@@ -98,14 +102,16 @@ export default async function TutorPage(props: Props) {
     ratingValue: tutor.rating_avg,
     ratingCount: tutor.rating_count,
     url: `https://virtual.ykaycollege.com/tutors/${params.slug}`,
-    image: "https://virtual.ykaycollege.com/og-default.jpg",
+    image: tutor.avatar_url?.startsWith("http")
+      ? tutor.avatar_url
+      : "https://virtual.ykaycollege.com/og.png",
   });
 
   return (
     <>
       <script
         type="application/ld+json"
-        dangerouslySetInnerHTML={{ __html: JSON.stringify(person) }}
+        dangerouslySetInnerHTML={{ __html: ldJson(person) }}
       />
       <PageHero
         align="left"

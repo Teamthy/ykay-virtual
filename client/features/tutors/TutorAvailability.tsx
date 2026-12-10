@@ -22,11 +22,11 @@ export function TutorAvailability({ tutorProfileId }: { tutorProfileId: string }
   }, [tutorProfileId]);
 
   if (slots === null) {
-    return <p className="text-sm text-[#0F2A1A]/60">Loading availability…</p>;
+    return <p className="text-sm text-[#0F2A1A]/70">Loading availability…</p>;
   }
   if (slots.length === 0) {
     return (
-      <p className="text-sm text-[#0F2A1A]/60">
+      <p className="text-sm text-[#0F2A1A]/70">
         This tutor hasn&rsquo;t published weekly availability yet. Send a booking
         request and they&rsquo;ll confirm a time.
       </p>
@@ -37,7 +37,7 @@ export function TutorAvailability({ tutorProfileId }: { tutorProfileId: string }
     <ul className="space-y-1.5">
       {slots.map((s) => (
         <li key={s.id} className="flex items-center gap-2 text-sm text-[#0F2A1A]">
-          <Clock className="h-4 w-4 text-[#0F2A1A]/50" aria-hidden />
+          <Clock className="h-4 w-4 text-[#0F2A1A]/70" aria-hidden />
           <span className="font-semibold">{dayName(s.day_of_week)}</span>
           <span className="text-[#0F2A1A]/70">
             {s.start_time}–{s.end_time}

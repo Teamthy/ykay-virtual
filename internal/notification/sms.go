@@ -19,6 +19,7 @@ import (
 	"os"
 	"strings"
 	"time"
+	"ykay-virtual/internal/config"
 )
 
 // SMSSender — outbound SMS adapter.
@@ -43,7 +44,7 @@ func (ConsoleSMSSender) Send(_ context.Context, to, message string) error {
 	// Safe logging (A-20/A-21): the console sender runs only when no real SMS
 	// provider is configured. In production that is a misconfiguration — warn
 	// WITHOUT logging the message body (which may contain codes/PII).
-	if os.Getenv("ENVIRONMENT") == "production" {
+	if config.EnvIsProduction() {
 		slog.Warn("SMS console sender used in production (provider not configured) — message NOT sent or logged", "to", to)
 		return nil
 	}

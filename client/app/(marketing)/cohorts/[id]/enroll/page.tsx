@@ -3,6 +3,7 @@ import { notFound } from "next/navigation";
 import { buildMetadata } from "@/lib/seo";
 import { PageHero } from "@/components/layout/PageHero";
 import { getCohortSSR } from "@/features/cohorts/api/get";
+import { nullIfMissing } from "@/lib/api-error";
 import { CheckoutClient } from "@/features/bookings/components/CheckoutClient";
 
 export const revalidate = 120;
@@ -19,12 +20,8 @@ export const metadata: Metadata = buildMetadata({
 
 export default async function CohortEnrollPage(props: Props) {
   const params = await props.params;
-  let cohort;
-  try {
-    cohort = await getCohortSSR(params.id);
-  } catch {
-    notFound();
-  }
+  // 404 only for a missing cohort; API blips rethrow (never a cached 404).
+  const cohort = await nullIfMissing(() => getCohortSSR(params.id));
   if (!cohort || cohort.status !== "PUBLISHED") notFound();
 
   return (

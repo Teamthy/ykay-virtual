@@ -25,11 +25,11 @@ export async function UpcomingCohorts() {
     cohorts = [];
   }
 
-  const items = cohorts.length ? cohorts.slice(0, 3) : [
-    { id: "1", title: "SS3 WASSCE Intensive", start_date: new Date().toISOString(), end_date: new Date().toISOString(), capacity: 30, enrolled_count: 24, fee: 45000, currency: "₦", status: "PUBLISHED" },
-    { id: "2", title: "JSS2 British Curriculum", start_date: new Date().toISOString(), end_date: new Date().toISOString(), capacity: 25, enrolled_count: 18, fee: 35000, currency: "₦", status: "PUBLISHED" },
-    { id: "3", title: "UTME 2026 Masterclass", start_date: new Date().toISOString(), end_date: new Date().toISOString(), capacity: 40, enrolled_count: 32, fee: 50000, currency: "₦", status: "PUBLISHED" },
-  ];
+  // Never invent cohorts: placeholder cards advertised fake prices/seats and
+  // linked to enrolment pages that do not exist. No live cohorts → no section
+  // (the page's other CTAs still lead to /cohorts).
+  if (cohorts.length === 0) return null;
+  const items = cohorts.slice(0, 3);
 
   return (
     <section className="relative w-full overflow-hidden bg-white">

@@ -6,6 +6,7 @@
 // with the flag set are redirected straight through.
 
 import Link from "next/link";
+import { localDateInputValue } from "@/lib/format";
 import { useRouter, useSearchParams } from "next/navigation";
 import { Suspense, useEffect, useState } from "react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
@@ -223,7 +224,7 @@ function WizardInner() {
             <input
               type="date"
               value={dob}
-              max={new Date().toISOString().split("T")[0]}
+              max={localDateInputValue()}
               onChange={(e) => setDob(e.target.value)}
               className="mt-2 w-full rounded-xl border border-black/10 px-4 py-3 text-sm focus:border-[#D6FF57] focus:outline-none focus:ring-2 focus:ring-[#D6FF57]/30"
             />

@@ -1,4 +1,5 @@
 import { apiFetch } from "@/lib/api";
+import { isUnauthorized } from "@/lib/api-error";
 
 // Auth API - session-cookie based (httpOnly `ykv_session` cookie).
 // The cookie is set/cleared by the server; the client never touches the raw
@@ -94,13 +95,21 @@ export async function logout(): Promise<void> {
   await apiFetch("/auth/logout", { method: "POST" });
 }
 
-/** Returns the current user from the session cookie, or null when signed out. */
+/**
+ * Returns the current user from the session cookie, or null when signed out.
+ *
+ * Only a 401 means "signed out". Anything else (5xx, network failure,
+ * timeout) is rethrown so callers can show a "couldn't reach the server"
+ * state with Retry instead of treating a blip as a logged-out / non-admin
+ * user.
+ */
 export async function getCurrentUser(): Promise<CurrentUser | null> {
   try {
     const res = await apiFetch<CurrentUser>("/auth/me", { cache: "no-store" });
     return res.data;
-  } catch {
-    return null;
+  } catch (e) {
+    if (isUnauthorized(e)) return null;
+    throw e;
   }
 }
 

@@ -23,7 +23,8 @@ import (
 type PracticeExamService struct {
 	repo        practice.Repository
 	enrollments booking.CohortEnrollmentRepository
-	plus        *PlusService // premium vault gate (000066)
+	plus        *PlusService             // premium vault gate (000066)
+	cohorts     booking.CohortRepository // cohort ownership checks (optional)
 	now         func() time.Time
 }
 
@@ -46,6 +47,12 @@ func (s *PracticeExamService) WithClock(fn func() time.Time) *PracticeExamServic
 // ---- inputs -----------------------------------------------------------------
 
 type ExamQuestionInput struct {
+	// ID — optional: the id of the existing question this entry edits (as
+	// returned when the exam was loaded). Lets the client rename/reword a
+	// question while keeping its identity; when omitted the question is
+	// matched to the stored one at the same position (see
+	// practice.ReconcileQuestionIDs). Ignored on create.
+	ID           string   `json:"id,omitempty"`
 	Text         string   `json:"text"`
 	Options      []string `json:"options"`
 	CorrectIndex int      `json:"correct_index"`
@@ -170,10 +177,22 @@ func (s *PracticeExamService) UpdateExam(ctx context.Context, tutorID, examID uu
 	cur.PassingScore = in.PassingScore
 	cur.CohortID = in.CohortID
 	cur.Premium = in.Premium
+	// H4: do NOT mint a new UUID per question on every edit. Attempts store
+	// their answers keyed by question id, so fresh ids made every in-flight
+	// sitting score 0 and emptied every historic review. Pass through the
+	// client-supplied id (if any) and leave the rest unset: the repository
+	// reconciles ids against the stored questions inside the same
+	// transaction/lock that writes them (client id → same position → new),
+	// and refuses a structural change once the exam has attempts
+	// (practice.ErrExamHasAttempts, HTTP 409).
 	cur.Questions = make([]practice.Question, len(in.Questions))
 	for i, q := range in.Questions {
+		qid := uuid.Nil
+		if parsed, perr := uuid.Parse(strings.TrimSpace(q.ID)); perr == nil {
+			qid = parsed
+		}
 		cur.Questions[i] = practice.Question{
-			ID:           uuid.New(),
+			ID:           qid,
 			Position:     i + 1,
 			Text:         strings.TrimSpace(q.Text),
 			Options:      q.Options,
@@ -187,6 +206,11 @@ func (s *PracticeExamService) UpdateExam(ctx context.Context, tutorID, examID uu
 	return cur, nil
 }
 
+// DeleteExam — removes an exam from the tutor's catalogue. An exam that
+// students have already attempted is ARCHIVED by the repository instead of
+// deleted (H4): the hard delete cascaded to practice_attempts and erased the
+// students' results that feed dashboards and parent digests. Archived exams
+// are no longer offered to students but their attempts/reviews remain.
 func (s *PracticeExamService) DeleteExam(ctx context.Context, tutorID, examID uuid.UUID) error {
 	e, err := s.repo.GetExam(ctx, examID)
 	if err != nil {
@@ -211,12 +235,16 @@ func (s *PracticeExamService) eligible(ctx context.Context, e *practice.Exam, st
 	if e.CohortID == nil {
 		return nil
 	}
-	_, err := s.enrollments.GetByCohortAndStudent(ctx, *e.CohortID, studentID)
+	enr, err := s.enrollments.GetByCohortAndStudent(ctx, *e.CohortID, studentID)
 	if err != nil {
 		if errors.Is(err, domain.ErrNotFound) {
 			return practice.ErrNotAvailable
 		}
 		return err
+	}
+	// Unpaid (PENDING) and cancelled/refunded seats do not unlock the paper.
+	if enr.Status != booking.EnrollmentConfirmed {
+		return practice.ErrNotAvailable
 	}
 	return nil
 }
@@ -316,6 +344,9 @@ func (s *PracticeExamService) SubmitAttempt(ctx context.Context, studentID, atte
 	if a.StudentID != studentID {
 		return nil, practice.ErrAttemptNotFound
 	}
+	// Already marked: replay the ORIGINAL marked result (pinned contract — a
+	// client retry after a timeout must see its real result). The answers in
+	// this request are ignored; nothing is overwritten.
 	if a.SubmittedAt != nil {
 		return s.GetAttemptReview(ctx, studentID, attemptID)
 	}
@@ -345,6 +376,12 @@ func (s *PracticeExamService) SubmitAttempt(ctx context.Context, studentID, atte
 	a.SubmittedAt = &submittedAt
 	a.Score = &score
 	a.Passed = &passed
+	// H4: UpdateAttempt is a compare-and-set on "submitted_at IS NULL" (the
+	// Postgres repo used to lack the predicate, so the later of two racing
+	// submits overwrote the marked answers and score). Exactly one submit is
+	// recorded; the loser gets the conflict sentinel
+	// practice.ErrAttemptSubmitted from the repository, which is surfaced
+	// here as the winner's marked result — never this request's answers.
 	if err := s.repo.UpdateAttempt(ctx, a); err != nil {
 		if errors.Is(err, practice.ErrAttemptSubmitted) {
 			return s.GetAttemptReview(ctx, studentID, attemptID)

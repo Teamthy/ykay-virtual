@@ -3,11 +3,12 @@
 import { useEffect } from "react";
 import { useRouter } from "next/navigation";
 import Link from "next/link";
-import { useMutation, useQuery } from "@tanstack/react-query";
+import { useMutation } from "@tanstack/react-query";
 import { useSession } from "@/hooks/useSession";
-import { useTutorOnboarding } from "@/features/vetting/useTutorOnboarding";
-import { OnboardingStepper, SubmittedState } from "@/features/vetting/components/steps";
-import { getMyProfile, submitForReview } from "@/features/vetting/api";
+import { useTutorApplication } from "@/features/vetting/useTutorOnboarding";
+import { ApplicationLoadError, OnboardingStepper, SubmittedState } from "@/features/vetting/components/steps";
+import { submitForReview } from "@/features/vetting/api";
+import { homeForRoles } from "@/hooks/useDashboardRoute";
 import { Skeleton } from "@/components/ui/skeleton";
 
 // Tutor onboarding - step 5 of 5: live application status.
@@ -15,14 +16,11 @@ import { Skeleton } from "@/components/ui/skeleton";
 export default function BecomeTutorStatusPage() {
   const router = useRouter();
   const { user, isLoading } = useSession();
-  const { state } = useTutorOnboarding();
-
-  const profile = useQuery({
-    queryKey: ["vetting", "me", user?.id],
-    queryFn: () => getMyProfile(),
-    enabled: !!user,
-    staleTime: 30_000,
-  });
+  // Server-backed: the profile id is the signed-in user's own, even on a new
+  // device where nothing is stored locally.
+  const app = useTutorApplication(user?.id);
+  const profile = { data: app.profile, isLoading: app.resolving, refetch: app.refetch };
+  const profileId = app.profileId;
 
   // Submit the completed application for review — the final step of the
   // tutor journey (was previously only reachable from the API).
@@ -49,6 +47,8 @@ export default function BecomeTutorStatusPage() {
         <OnboardingStepper current={4} />
         {profile.isLoading ? (
           <Skeleton className="h-40 w-full" />
+        ) : app.isError ? (
+          <ApplicationLoadError onRetry={() => void app.refetch()} />
         ) : profile.data ? (
           <SubmittedState profile={profile.data} />
         ) : (
@@ -57,13 +57,13 @@ export default function BecomeTutorStatusPage() {
             <Link href="/become-tutor/apply" className="btn-gold mt-4 inline-block">Start application</Link>
           </div>
         )}
-        {profile.data && profile.data.status === "DRAFT" && state.profileId && (
+        {profile.data && profile.data.status === "DRAFT" && profileId && (
           <div className="mt-6 text-center">
             <button
               type="button"
               disabled={submit.isPending}
               onClick={() => {
-                if (state.profileId) submit.mutate(state.profileId);
+                if (profileId) submit.mutate(profileId);
               }}
               className="rounded-full bg-[#D6FF57] px-8 py-3.5 text-sm font-bold text-[#0F2A1A] transition-all hover:-translate-y-0.5 hover:bg-[#D6FF57]/90 disabled:cursor-not-allowed disabled:opacity-60"
             >
@@ -71,28 +71,31 @@ export default function BecomeTutorStatusPage() {
             </button>
             {submit.isError && (
               <p className="mt-2 text-xs font-medium text-red-600">
-                Could not submit — make sure every step is complete, then try
-                again.
+                {submit.error instanceof Error && submit.error.message
+                  ? submit.error.message
+                  : "Could not submit — make sure every step is complete, then try again."}
               </p>
             )}
           </div>
         )}
         <p className="mt-6 text-center text-xs text-[#0F2A1A]/65">
-          Application id: {state.profileId ? state.profileId.slice(0, 8) : "-"} · saved locally so you can return anytime
+          Application id: {profileId ? profileId.slice(0, 8) : "-"} · saved to your account so you can return anytime
         </p>
         <div className="mt-6 flex flex-col items-center gap-3 sm:flex-row sm:justify-center">
           <Link
-            href="/dashboard"
+            href={homeForRoles(user.roles ?? [])}
             className="inline-flex items-center justify-center gap-2 rounded-full bg-[#D6FF57] px-6 py-3 text-sm font-bold text-[#0F2A1A] transition-all hover:bg-[#C8F030] hover:-translate-y-0.5"
           >
             Go to my dashboard
           </Link>
-          <Link
-            href="/become-tutor/apply"
-            className="inline-flex items-center justify-center gap-2 rounded-full border border-black/10 px-6 py-3 text-sm font-bold text-[#0F2A1A]/85 transition-all hover:border-[#D6FF57]"
-          >
-            Continue application
-          </Link>
+          {(!profile.data || profile.data.status === "DRAFT") && (
+            <Link
+              href={app.next.path}
+              className="inline-flex items-center justify-center gap-2 rounded-full border border-black/10 px-6 py-3 text-sm font-bold text-[#0F2A1A]/85 transition-all hover:border-[#D6FF57]"
+            >
+              Continue application
+            </Link>
+          )}
         </div>
       </div>
     </main>

@@ -33,10 +33,10 @@ export function MasteryHeatmap({
     };
   }, [subject, studentProfileId]);
 
-  if (cells === null) return <p className="text-sm text-[#0F2A1A]/60">Loading mastery…</p>;
+  if (cells === null) return <p className="text-sm text-[#0F2A1A]/70">Loading mastery…</p>;
   if (cells.length === 0) {
     return (
-      <p className="text-sm text-[#0F2A1A]/60">
+      <p className="text-sm text-[#0F2A1A]/70">
         No practice data yet. Complete a CBT or past-paper set and your topic
         mastery will appear here.
       </p>
